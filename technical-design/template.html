@@ -1,0 +1,927 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>技术方案模板</title>
+<!--
+  生成 plan.html 前，先读下方 plan-guide 的总纲、各章规则和最终验收标准，再按填充说明填写 plan-data。
+  复制本模板，只替换 plan-data 内的 JSON。正文与图表统一由固定展示层生成。
+  plan-guide 仅在空白模板预览中显示。维护规范时以 template.html 为准。
+-->
+<template id="plan-guide">
+<details class="plan-guide">
+<summary>模板预览 · 技术方案编写规范</summary>
+<div>
+<p>本规范与模板一同维护。可对照 demo/requirement.md、demo/service-overview.md 和 demo/plan.html 查看完整示例。示例中的业务和技术选型不构成通用要求。</p>
+<h2>总纲</h2>
+<p><strong>以人工决策为中心，以 AI 自主实现为前提。</strong> 重点交代需要研发确认的业务规则、系统协作、协议、数据结构和技术取舍。已确定策略下的常规实现细节交给 AI。</p>
+<p>判断一项细节是否需要写入方案时，先问「省略它，研发还能判断方案是否满足业务要求、关键风险是否得到处理吗？」若不能，写清需要确认的约束、选择和理由。</p>
+<p><strong>总体设计对业务流程负责，详细设计对技术实现负责。</strong> 编写和评审时，分别核对两个问题。</p>
+<ul>
+<li><strong>第 03 章能否看清业务怎么走？</strong> 从入口出发，说明触发条件、参与服务、执行顺序、分支条件和各分支的业务结果。</li>
+<li><strong>详细设计能否判断这些结果如何得到保证？</strong> 按后端仓库说明协议与数据结构的变更、已有能力的复用或扩展、新增能力及关键技术取舍。</li>
+</ul>
+<p><strong>时序图是串联服务交互的业务伪代码。</strong> 研发应能单独阅读一张图，判断该入口的业务逻辑是否正确、分支是否完整、服务协作是否合理。</p>
+<p>同一规则涉及两章时，第 03 章写业务行为，详细设计写实现机制和选择依据。例如，第 03 章说明「支付成功与取消只能有一个生效」，详细设计说明如何通过订单状态的条件更新保证互斥。</p>
+<ul>
+<li>写明方案标题并关联原始需求。区分现有事实、拟议变更和待确认事项。无法核实的内容应说明疑点，禁止虚构协议、路径或已有能力。</li>
+<li>保留需求概述、仓库与依赖、总体设计三章。从第 04 章起，每个有详细设计的后端仓库独立成章。没有后端详细设计时保留「04 详细设计」并说明原因。整章不适用或省略某个入口的时序图时，用一句话说明具体原因。其他章节已覆盖相同信息时，注明查阅位置。没有实际内容的详细设计子章节直接省去。</li>
+<li>本方案指导开发。范围不含部署顺序、独立的非功能性设计、测试方案和前端详细设计。</li>
+</ul>
+<h2>01 需求概述</h2>
+<p>用一句话概括实现目标，逐项说明核心功能、预期业务行为及容易混淆的范围边界。避免复述需求背景和大段 PRD，不在这里展开仓库或技术实现。</p>
+<h2>02 仓库与依赖</h2>
+<h3>2.1 涉及仓库清单</h3>
+<p>只纳入本次需要修改的前后端仓库。提供真实仓库名称、地址、类型及改动摘要。一个仓库可包含多个部署服务。无需修改的依赖在涉及它的入口时序图中体现。</p>
+<h3>2.2 开发依赖与顺序</h3>
+<p>按仓库判断开发先后关系。依赖图从左向右绘制，上游在左，下游在右。箭头起点是应先完成本次开发的上游仓库，终点是依赖其实现的下游仓库。仅确定接口或消息协议不代表上游开发完成。下游开发期间可以结合上游的实际实现进行验证。</p>
+<p>不要将运行时调用方向直接当作开发顺序。没有先后依赖的仓库独立保留，是否并行由开发 Agent 决定。</p>
+<h2>03 总体设计</h2>
+<h3>3.1 核心设计思路</h3>
+<p>概括各服务如何协作完成业务目标。多个流程之间有衔接、共享规则或冲突时，说明它们如何相互影响、由谁决定最终结果。具体步骤留给时序图，能力复用和实现取舍留给详细设计。</p>
+<h3>3.2 最外层入口时序图</h3>
+<p>入口清单为 3.2.1，实际绘制的时序图从 3.2.2 起连续编号。E 编号独立标识入口，省略绘图时仍保留。正文图标题末尾附 E 编号，目录只展示章节号和业务名称。</p>
+<p><strong>先列全入口，再逐一绘图。</strong> 以本次需求的后端变更范围为边界，按具体接口、消费者或定时任务识别入口。无论是否跨服务，所有受本次变更影响的最外层入口均须列出。清单写明编号、类型、业务名称、技术标识、所属部署服务和时序图或省略原因。</p>
+<ul>
+<li><strong>HTTP、RPC</strong>　沿一次同步调用，从变更范围内第一个受影响的接口开始。范围外的上游可作为发起方出现，无需继续追溯。仅由范围内其他入口调用的下游接口随调用方展开。如果还有受本次变更影响的范围外直接调用，则该下游接口同时是独立入口。</li>
+<li><strong>定时任务</strong>　每个受影响的独立任务单列，从调度触发开始，说明处理范围和每种处理结果。任务调用的内部 RPC 按上面的规则判断。</li>
+<li><strong>MQ 消费者</strong>　每个受影响的消费者单列，从接收消息开始。生产侧画到异步发出消息，注明后续消费入口。两侧事件含义及 Topic 保持一致。外部生产方或消费方不因本次交互自动纳入变更范围。</li>
+</ul>
+<p><strong>一个入口一张图。</strong> 多个入口即使共用处理逻辑，也各自完整绘制。一个入口的多个分支放在同一张图。仅涉及协议字段增删改且业务流程完全不变时，保留清单行和编号，说明省略原因并指向对应仓库的协议说明。若字段影响判断、交互或结果，仍须绘图。没有受影响的入口时，保留本节并写明原因。</p>
+<p><strong>变更说明与最终流程分开。</strong> 每张图上方用简短条目说明本次流程变更及其业务影响。图中只画改造后实际发生的动作，保留理解流程所需的既有交互。已删除的动作只在变更说明中提及。图中不叠加新增、修改、存量或删除的标签和配色。</p>
+<p><strong>绘制粒度</strong></p>
+<ol>
+<li>从触发动作画到业务结果。标明会改变走向的前置条件、判断、状态变化、异常及提前结束的结果。区分互斥分支和互不等待的动作，不给独立动作强加执行顺序。</li>
+<li>每个泳道代表一个实际部署服务、发起方或消息通道。同仓库的多个部署服务分别绘制。只在所属服务内表达关键业务动作，不给数据库、缓存、内部模块单列泳道。</li>
+<li>HTTP 标明请求方法与路径，RPC 标明服务与方法，任务标明任务名，MQ 标明异步发送或消费及 Topic。图例置顶，同步调用用实线实心箭头，异步消息用实线开放箭头，返回用虚线开放箭头。</li>
+<li>图中只表达业务后果。协议字段、数据库读写、锁、事务、幂等机制及复用依据按需写入详细设计。常规参数组装和内部函数调用无需展开。</li>
+</ol>
+<p><strong>核对。</strong> 对照详细设计逐项检查入口有无遗漏，确认每个编号能定位到时序图或省略说明。逐分支核对业务结果，确保发送方和消费方能通过 Topic 及入口编号对应。</p>
+<h2>04 起　各后端仓库详细设计</h2>
+<p>仅按实际变更的后端仓库展开，顺序遵循 2.2。同一仓库有多个部署服务时，明确每项变更所属的服务。涉及入口时引用对应的 E 编号，不重复画时序图。</p>
+<p><strong>逐项检查，按需展示。</strong> 每个后端仓库都要依次核对关键技术决策、HTTP、RPC、MQ、定时任务和数据库六类内容。仅展示有实际变更或需要评审的决策的类别。其余类别不生成标题、目录项或省略说明。尚待核实的变更不能按无变更处理。</p>
+<p>仓库、类别、具体条目分别为一、二、三级标题。模板自动生成连续编号，单项也保留三级编号。例如，04 章的 HTTP 接口变更若排在关键技术决策之后，第一个接口标为 4.2.1。引用协议章节时使用仓库名及类别，避免增删小节导致引用错位。</p>
+<h3>增量与全量展示</h3>
+<p>只展开本次涉及的对象。HTTP、RPC、MQ 协议与数据库表统一遵循下表。</p>
+<div class="tbl"><table>
+<tr><th>操作</th><th>正文默认展示</th><th>默认折叠</th></tr>
+<tr><td>新增</td><td>完整字段、约束及必要说明</td><td>JSON 示例、建表 DDL 等长内容</td></tr>
+<tr><td>修改</td><td>字段增删改、变更前后对比及业务影响</td><td>变更后的完整协议或完整表结构。变更 DDL 单独折叠</td></tr>
+<tr><td>删除</td><td>对象标识和删除原因</td><td>无需展示原全量定义</td></tr>
+<tr><td>复用</td><td>复用说明和依据</td><td>不重复定义已有协议或表结构</td></tr>
+</table></div>
+<p><strong>先核对来源。</strong> 以现有接口契约、Go 类型定义、消息定义、原表 DDL 或能覆盖完整对象的服务现状为依据，在「变更后」中注明来源。保留未变项，应用本次增删改。检查字段、类型、约束和索引与正文差异一致。无需再附变更前的全量信息。</p>
+<p><strong>资料不完整时</strong>，标为「待确认」，说明缺少什么和需要核对的来源，只列已知部分。不能把未记录的字段当成不存在，不能猜测默认值、必填性或约束。仅修改 MQ 消费逻辑时，引用原协议并说明行为变化即可。</p>
+<h3>关键技术决策</h3>
+<p>仅列出需要研发确认的决策。以下五类用于筛选，按本次需要取舍。同一项决策只说明一次。</p>
+<div class="tbl"><table>
+<tr><th>类别</th><th>评审重点</th></tr>
+<tr><td>能力复用</td><td>现有能力能否满足需求，哪些可以复用，哪些需要扩展或新增？</td></tr>
+<tr><td>架构选择</td><td>职责如何划分，哪些交互采用同步调用或异步消息？</td></tr>
+<tr><td>数据一致性</td><td>事务边界如何划分，如何处理并发更新和重复消费？</td></tr>
+<tr><td>核心业务规则</td><td>用什么计算方法、状态更新条件或约束机制保证第 03 章约定的业务结果？</td></tr>
+<tr><td>实现路径选择</td><td>存在多种可行方案时，哪些约束和取舍决定最终选择？</td></tr>
+</table></div>
+<p>写清选择、理由及涉及的模块。影响正确性的策略应说明成立条件和业务后果。涉及 MQ 消费时，明确重复消费的判断依据和处理结果。常规增删改查、对象转换、参数组装和通用异常处理不单列。</p>
+<p><strong>复用必须有依据。</strong> 只要依赖已有能力，就说明复用什么、为何适用，并提供可核查的依据，例如真实文件路径及 Go 函数或方法名，或能证明该能力的协议、技术文档具体章节。尚未核实时标为「待确认」，指出需要核实的能力。其他决策不强制提供代码位置。</p>
+<h3>HTTP 接口变更</h3>
+<p>说明业务名称、变更类型、请求方式和路径。分别判断请求和响应变化，未变的一侧明确说明。新增接口给出请求和响应 JSON 示例。修改时在「变更后」中列全请求与响应，包括未变化的一侧，按需补充 JSON 示例。无参数、无响应体时明确注明。</p>
+<h3>RPC 接口变更</h3>
+<p>提供业务名称、变更类型、RPC 服务名、Go 方法签名及请求和响应类型。沿用仓库实际采用的协议和框架。字段类型和必填性以协议为准。修改时折叠展示完整请求与响应类型及其字段。无需抄录 Go 结构体源码，默认不附 JSON 示例。</p>
+<h3>MQ 消息变更</h3>
+<p>按业务事件明确变更类型、Topic 和角色。生产方定义协议，指出生产服务、消费服务和发送时机。消息协议变更时由生产方提供变更后的完整字段和约束。消费方引用生产方定义，明确所属服务、消费组及处理动作。若生产方在方案范围之外，引用已有契约。Tag 等中间件特有属性按需提供。消费幂等策略归入「关键技术决策」。</p>
+<h3>定时任务变更</h3>
+<p>说明变更类型、任务名称、所属服务、调度频率、处理范围和执行动作。标明对应的入口编号。</p>
+<h3>数据库变更</h3>
+<p>逐表写明表名、用途、变更类型，采用目标数据库的语法。</p>
+<ul>
+<li>新增表写清全部字段、主键、约束、索引以及完整建表 DDL。字段应包含类型、可空性、默认值和说明。</li>
+<li>修改已有表时，正文对比字段属性及约束、索引的增删改。单独提供「本次变更 DDL」和「变更后完整表结构」。前者只含迁移语句，后者列出全部字段、可空性、默认值、主键、约束和最终索引，不标操作类型。</li>
+<li>索引需明确名称、操作、字段顺序、唯一性和用途。核对 DDL 与字段、索引和约束的描述一致。</li>
+<li><strong>存量数据</strong>有影响时说明涉及的数据范围、处理策略和原因。需要回填时说明数据来源和取值规则，保留原值或留空时说明业务含义。无影响时简述原因。具体迁移脚本无需写入方案。</li>
+</ul>
+<h2>展示规则</h2>
+<ul>
+<li>内容和渲染分离。方案正文、仓库依赖图与时序图统一读取 plan-data。章节号、入口编号、图例和连线由模板生成，业务数据中不手写布局或样式。</li>
+<li>目录与正文共用三级章节编号。默认展开前两级，点开二级目录可查看具体时序图、接口、技术决策或表。页面不加搜索、打印按钮、阅读进度条、全部折叠或返回顶部控件。</li>
+<li>全局只使用纯色，禁止渐变。色号沿用模板样式和绘图组件。互斥分支用同一外框包住，分支间以细线分隔，标清每个条件对应的动作和结果。</li>
+</ul>
+<h2>最终验收标准</h2>
+<ol>
+<li><strong>业务是否完整？</strong> 逐项对照需求与实际变更，确认每个受影响的最外层入口均已列出。每个入口都有时序图或明确的省略依据，正常、异常和提前结束的分支都有业务结果。</li>
+<li><strong>关键决策是否充分？</strong> 对照各分支的业务结果，检查由哪个服务、哪项机制保证。协议、数据结构、复用依据和技术取舍能够相互印证，跨仓库的约定一致。</li>
+<li><strong>确认后 AI 能否自主开发？</strong> 研发确认方案后，AI 能否按仓库依赖顺序完成开发，无需再向研发反复询问业务规则或关键技术取舍？影响实现的疑点须标为「待确认」，说明影响和需要核实的内容。疑点解决前，不能判定该项通过。</li>
+</ol>
+<p>以上三项用于交付前自查，无需在技术方案正文中另列验收章节。</p>
+</div>
+</details>
+</template>
+<!-- 填充说明
+  用实际值替换 〈…〉。[] 表示无记录。按原形状复制数组项，删除不使用的示意行。
+  JSON 中的 < 写成 \u003c，换行写成 \n。文本按纯文本呈现。链接用 https 或相对路径。
+  仓库按上游在前排列，依赖项写仓库全名。前端仓库可省略“详细设计”。
+  后端仓库逐项检查“详细设计”的六类内容。无变更或决策的类别填 [] 或省去键，不填原因。仅展示非空数组，按关键技术决策、HTTP、RPC、MQ、定时任务、数据库顺序连续编号。
+  整章没有可展示的详细设计时，填写“详细设计省略原因”。
+  子章节和每个具体对象均连续编号，即使只有一项也保留三级编号。名称不带序号，HTTP 标识使用“请求方式 路径”。
+  第 3.2 节按“入口”数组生成 E01、E02 等编号，省略绘图也占一个编号。入口清单为 3.2.1，时序图从 3.2.2 连续编号。没有入口时填 [] 和“无入口原因”。
+  一个入口一张图。类型选 HTTP、RPC、定时任务或 MQ 消费者。“流程变更”写变化和影响，“步骤”只填改造后的业务流程。
+  仅改协议字段且流程不变时，用“省略原因”和“详见”代替“流程变更”和“步骤”。“详见”填 [仓库名称,类别]，如 ["〈后端仓库〉","HTTP"]，模板自动定位当前小节号。
+  步骤用 [起点,终点,类型,业务动作,技术标识]。类型选 HTTP、RPC、定时任务、异步发送、异步消费、内部、返回。
+  技术标识填请求方法与路径、服务及方法、任务名或 Topic。内部、返回可省去末项。定时触发和内部动作的起终点相同。
+  泳道用部署服务、发起方或消息通道的标识，按首次出现排序。“泳道名称”可提供对应中文名称。
+  步骤中的字符串表示前置条件等说明。互斥分支按 plan-data 中的示例填写。互不等待的动作用 {"说明":"〈并行关系〉","并行":[〈步骤一〉,〈步骤二〉]}。
+  发出消息后用“后续入口”关联消费方编号。MQ 消费者另列入口，从通道异步消费开始。多入口复用同一流程也独立填全。
+  新增用“字段”直接展示全量，JSON 和 DDL 默认折叠。删除或复用只写标识及原因或依据，不填“变更后”。
+  修改用“差异”展示增量，同时填写“变更后”。按已核实现状合并本次增删改，保留所有未变项，移除已删除项，不填写修改前全量。
+  “变更后.依据”填 [可核查的来源,链接]，无链接可省略第二项。缺少完整现状时仅填能核实的内容，用“待确认”指出缺口，不推测。
+  HTTP、RPC 的“变更后”含请求和响应，RPC 沿用“类型名”。明确无参数时填 {"字段":[],"说明":"无请求参数"}。
+  MQ 协议变更的“变更后”含依据和字段。消费行为单独变化时只写动作与协议引用。差异行不适用的一侧填 —。
+  MQ 协议引用可以写外部地址，或使用生产方事件的“锚点”，如 #event-1。
+  设计依据为 [文字,链接]，无链接可只写依据文本。关联入口填写编号数组，未关联时填 []。
+  表格列序如下方占位行所示。无内容的可选字段可用 "" 或 []。不要修改下方固定组件。
+-->
+<script id="plan-data" type="application/json">
+{
+  "标题":"〈技术方案标题〉",
+  "关联需求":"", "服务现状":"",
+  "目标":"〈一句话概括实现目标〉",
+  "范围":["〈核心业务行为〉","〈业务边界〉"],
+  "设计思路":[["〈业务流程或规则〉","〈服务如何协作、流程如何衔接及最终业务结果〉"]],
+  "无入口原因":"", "详细设计省略原因":"",
+  "泳道名称":{"〈发起方〉":"〈发起方名称〉","〈入口服务〉":"〈服务名称〉","〈下游服务〉":"〈服务名称〉"},
+  "入口":[
+    {
+      "名称":"〈业务名称〉","类型":"HTTP","服务":"〈入口服务〉","标识":"〈请求方法及路径〉",
+      "流程变更":["〈本次业务流程的变化及影响〉"],"后续入口":[],
+      "步骤":[
+        ["〈发起方〉","〈入口服务〉","HTTP","〈触发动作〉","〈请求方法及路径〉"],
+        ["〈入口服务〉","〈下游服务〉","RPC","〈业务动作〉","〈服务名.方法名〉"],
+        ["〈下游服务〉","〈入口服务〉","返回","〈判断所需的结果〉"],
+        {"分支":[
+          {"条件":"〈分支条件一〉","步骤":[["〈入口服务〉","〈发起方〉","返回","〈提前结束的结果〉"]]},
+          {"条件":"〈分支条件二〉","步骤":[
+            ["〈入口服务〉","〈入口服务〉","内部","〈业务状态变化〉"],
+            ["〈入口服务〉","〈发起方〉","返回","〈业务结果〉"]
+          ]}
+        ]}
+      ]
+    }
+  ],
+  "仓库":[
+    {
+      "名称":"〈后端仓库〉","地址":"","类型":"后端","改动":"〈改动摘要〉","依赖":[],
+      "详细设计":{
+        "关键技术决策":[{
+          "名称":"〈决策名称〉","操作":"修改","模块":"〈所属模块〉","现有能力":"〈适用范围〉",
+          "决策":"〈采用的做法及条件〉","理由":"〈选择理由及业务后果〉","复用依据":["〈可核查的依据〉",""],"待确认":"","关联":["E01"]
+        }],
+        "HTTP":[{
+          "名称":"〈业务名称〉","操作":"修改","服务":"〈入口服务〉","标识":"〈请求方式及路径〉","关联":["E01"],
+          "请求":{"差异":[["〈字段〉","修改","〈原类型及必填性〉","〈新类型及必填性〉","〈变化说明〉"]],"JSON":null},
+          "响应":"〈响应参数无变更〉","说明":"",
+          "变更后":{
+            "依据":["〈接口契约或服务现状〉",""],"待确认":"",
+            "请求":{"字段":[["〈字段〉","〈最终类型〉","〈是或否〉","〈含义和约束〉"]],"JSON":null},
+            "响应":{"字段":[["〈已有响应字段〉","〈类型〉","〈是或否〉","〈含义〉"]],"JSON":null}
+          }
+        }],
+        "RPC":[{
+          "名称":"〈业务名称〉","操作":"新增","服务":"〈服务名〉","标识":"〈Go 方法签名〉","关联":[],
+          "请求":{"类型名":"〈请求类型〉","字段":[["〈字段〉","〈类型〉","〈是或否〉","〈含义〉"]]},
+          "响应":{"类型名":"〈响应类型〉","字段":[["〈字段〉","〈类型〉","〈是或否〉","〈含义〉"]]},"说明":""
+        }],
+        "MQ":[{
+          "名称":"〈事件名称〉","操作":"新增","角色":"生产者","Topic":"〈Topic〉","锚点":"event-1",
+          "生产服务":"〈入口服务〉","消费服务":"〈消费服务〉","发送时机":"〈发送条件〉",
+          "字段":[["〈字段〉","〈类型〉","〈必填性〉","〈含义〉"]],"关联":["E01"]
+        }],
+        "定时任务":[{"名称":"〈任务名〉","操作":"新增","服务":"〈所属服务〉","频率":"〈调度频率〉","范围":"〈处理范围〉","动作":"〈执行动作〉","关联":[]}],
+        "数据库":[{
+          "表名":"〈表名〉","用途":"〈业务用途〉","操作":"修改",
+          "字段":[],"差异":[["〈字段〉","新增","—","〈类型、可空性和默认值〉","〈说明〉"]],
+          "约束":"〈主键及约束〉","索引":[["〈名称〉","新增","〈有序字段〉","〈是否唯一〉","〈用途〉"]],
+          "存量数据":[["〈字段或数据范围〉","〈处理策略〉","〈原因〉"]],"DDL":"〈本次变更 DDL〉",
+          "变更后":{
+            "依据":["〈现有表结构来源〉",""],"待确认":"",
+            "字段":[["〈字段〉","〈最终类型〉","〈是否可空〉","〈默认值〉","〈字段说明〉"]],
+            "约束":"〈主键和其他约束〉","索引":[["〈名称〉","〈有序字段〉","〈是否唯一〉","〈用途〉"]]
+          }
+        }]
+      }
+    },
+    {"名称":"〈前端仓库〉","类型":"前端","地址":"","改动":"〈改动摘要〉","依赖":["〈后端仓库〉"]}
+  ]
+}
+</script>
+<!-- 备选填法，仅用于说明数据形状。
+  “HTTP”的“请求”和“响应”同样支持 RPC 的“字段”行，JSON 示例直接使用 JSON 对象或数组。
+  删除接口时保留名称、操作、标识和说明。MQ 消费者可填：
+  {"名称":"〈事件名称〉","操作":"新增","角色":"消费者","Topic":"〈Topic〉","消费服务":"〈服务〉","消费组":"〈消费组〉","协议引用":"#event-1","动作":"〈收到消息后执行的动作〉","关联":["E01"]}
+  修改表的 DDL 只放本次执行的迁移语句。“变更后.索引”不含操作列，无索引时填 []。
+  MQ 可选“Tag”“说明”和“差异”。数据库的“字段”行为 [字段名,类型,是否可空,默认值,说明]；
+  “存量数据”无影响时改填原因字符串。新增、修改、复用、删除和待确认使用对应中文值。
+-->
+<!-- 固定展示层：不在此处填业务内容。 -->
+<style>
+:root{--ink:#0F172A;--muted:#475569;--rule:#CBD5E1;--paper:#FFFFFF;--wash:#F8FAFC;--accent:#1D4ED8;--tint:#EFF6FF;--add:#15803D;--added:#DCFCE7;--edit:#B45309;--edited:#FDE68A;--old:#64748B;--kept:#F1F5F9;--del:#B91C1C;--removed:#FEE2E2;--rail:284px}
+*{box-sizing:border-box}html{scroll-padding-top:26px}body{margin:0;color:var(--ink);background:var(--paper);font:15px/1.8 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif}a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline;text-underline-offset:4px}button{color:inherit;font:inherit}button{background:none;border:0;padding:0;cursor:pointer}button:hover{color:var(--accent)}:focus-visible{outline:2px solid var(--accent);outline-offset:3px}svg.icon{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;flex:none;vertical-align:-4px}
+.btn{display:inline-flex;align-items:center;justify-content:center;color:var(--muted);font-size:13px;line-height:1.5;padding:4px}
+.btn:hover{color:var(--accent)}
+#railBtn{display:none}
+aside{position:fixed;inset:0 auto 0 0;width:var(--rail);background:#FAFAFB;border-right:1px solid #E6E8EB;z-index:4}
+nav{height:100%;padding:27px 17px 36px 23px;overflow:auto;scrollbar-width:thin;overscroll-behavior:contain}
+nav .level1,nav .level2,nav .level3{display:flex;align-items:flex-start}
+nav a{flex:1;display:flex;align-items:baseline;gap:9px;padding:6px 0;font-size:14px;color:var(--muted);line-height:1.5;min-width:0;overflow-wrap:anywhere}
+nav a span:first-child{font-variant-numeric:tabular-nums;flex:none}
+nav a:hover,nav a[aria-current]{color:var(--accent);text-decoration:none}
+nav .level1:not(:first-child){margin-top:13px}
+nav .level1 a{font-size:15px;font-weight:600}
+nav .level1 a:not([aria-current]):not(:hover){color:var(--ink)}
+nav .level2{padding-left:14px}
+nav .level3{padding-left:28px}
+nav .level3 a{font-size:13px;padding:5px 0}
+nav button{flex:none;width:25px;height:32px;display:grid;place-items:center;color:#75808E}
+nav button:before{content:'';width:6px;height:6px;border-bottom:1.4px solid;border-right:1.4px solid;transform:rotate(-45deg)}
+nav button[aria-expanded=true]:before{transform:rotate(45deg)}
+nav :focus-visible{outline:none;text-decoration:underline;text-underline-offset:4px}
+nav button:focus-visible{outline:1px dashed currentColor;outline-offset:-4px}
+main{margin-left:var(--rail);padding:35px clamp(28px,4.6vw,82px) 80px}
+article,.plan-guide{max-width:1000px;margin:auto}
+.plan-guide{border:0}
+.plan-guide summary{padding:0;width:fit-content}
+.plan-guide>div{padding:0 0 20px;border-bottom:1px solid var(--rule);margin-bottom:20px}
+.plan-guide h2{font-size:19px;margin:20px 0 8px;padding:0;border:0}
+.plan-guide h3{font-size:16px;margin:16px 0 6px}
+.eyebrow{display:flex;align-items:center;gap:12px;font-size:13px;color:var(--muted)}.badge,.tag{font-size:12px;font-weight:600;display:inline-block;border-radius:5px;line-height:22px;padding:0 8px;color:var(--accent);background:var(--tint)}.tag{background:var(--kept);color:var(--ink);margin-left:7px}.new{background:var(--added)}.change{background:var(--edited)}.removed{background:var(--removed)}
+h1,h2,h3,h4,p{margin:0}h1{font-size:clamp(26px,3.1vw,37px);line-height:1.35;letter-spacing:-.03em;margin:10px 0 13px}h2{font-size:23px;margin:36px 0 15px;border-top:1px solid var(--rule);padding-top:26px;display:flex;gap:13px;align-items:center;line-height:1.5}h2{overflow-wrap:anywhere}h2 span{font-size:20px;font-variant-numeric:tabular-nums;color:var(--muted)}h3{font-size:19px;margin:26px 0 12px;line-height:1.5}h4{font-size:17px;margin:27px 0 12px;line-height:1.5}h3>span:first-child,h4>span:first-child{font-size:.92em;margin-right:10px;color:var(--muted);font-variant-numeric:tabular-nums}.sources{display:flex;gap:18px;align-items:center;font-size:14px;flex-wrap:wrap}.sources a{display:inline-flex;align-items:center;gap:6px}.sources svg.icon{width:16px}p{margin:9px 0}ul{padding:0 0 0 22px;margin:8px 0}li{margin:5px 0;padding-left:4px}li::marker{color:var(--accent)}.note{font-size:14px;color:var(--muted);padding-left:14px;border-left:3px solid var(--rule)}.tbl{border:1px solid var(--rule);border-radius:9px;overflow:auto;margin:12px 0 17px}table{border-collapse:collapse;width:100%;font-size:14px;text-align:left;line-height:1.7}td,th{padding:11px 15px;vertical-align:top;border-bottom:1px solid var(--rule)}th{font-weight:600;background:var(--wash);white-space:nowrap;color:var(--muted)}td:first-child{white-space:nowrap}tr:last-child td{border-bottom:none}code,pre{font:13px/1.75 ui-monospace,SFMono-Regular,Consolas,monospace}code{background:var(--kept);padding:2px 5px;border-radius:4px;overflow-wrap:anywhere}pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:10px 0;padding:14px 18px;background:var(--wash);border:1px solid var(--rule);border-radius:8px}details{margin:12px 0;border:1px solid var(--rule);border-radius:8px}summary{cursor:pointer;color:var(--accent);font-size:14px;font-weight:550;padding:10px 15px}details pre{border:0;border-radius:0;margin:0}
+figure{border:1px solid var(--rule);border-radius:10px;margin:15px 0 25px;background:var(--paper);overflow:hidden}figcaption{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;padding:12px 14px 3px;gap:5px}figcaption b{grid-column:2;text-align:center}figcaption button{justify-self:end;padding:6px 8px!important}.diagram{overflow:auto}.diagram>svg{display:block;width:100%;height:auto;min-width:730px}.diagram>svg.dep{min-width:480px}.figuretools{display:flex;justify-self:end;gap:8px}
+dialog{border:1px solid var(--rule);border-radius:12px;color:var(--ink);padding:15px;width:min(94vw,1400px);max-width:98vw;max-height:94vh}dialog::backdrop{background:rgb(15 23 42 / 50%)}dialog figure{margin:12px 0 0}dialog .diagram{max-height:calc(93vh - 164px);overflow:auto}dialog .diagram svg{min-width:1120px}dialog figcaption .figuretools{display:none}.tools{display:flex;gap:12px;justify-content:flex-end;align-items:center}.tools strong{margin-right:auto}footer{border-top:1px solid var(--rule);margin-top:46px;padding-top:14px;color:var(--muted);font-size:13px}
+@media(max-width:920px){
+ html{scroll-padding-top:69px}
+ main{margin:0;padding:66px 19px 75px}
+ aside{display:none;width:min(85vw,310px);top:46px}body.menu aside{display:block}
+ #railBtn{position:fixed;top:0;left:0;width:100%;height:46px;padding:0 19px;display:flex;align-items:center;gap:8px;font-size:14px;background:white;border-bottom:1px solid #E6E8EB;z-index:5}
+ body.menu #shade{position:fixed;inset:0;background:rgb(15 23 42 / 25%);z-index:3}
+ body.menu{overflow:hidden}
+ nav{padding-top:12px}
+}
+@media(max-width:560px){figcaption .btn span{display:none}h2{font-size:21px;margin-top:25px;padding-top:22px}h3{font-size:18px}.sources{gap:12px}td,th{padding:9px 10px}table{min-width:490px}.tbl:has(th:nth-child(3):last-child) table{min-width:0}.tbl:has(th:nth-child(3):last-child) td{white-space:normal;overflow-wrap:anywhere}.tbl:has(th:nth-child(3):last-child) td:nth-child(2){min-width:54px}.tbl:has(th:nth-child(3):last-child) td:first-child{width:31%}.tbl:has(th:nth-child(4))::before,.diagram::before{content:"左右滑动查看完整内容";display:block;padding:6px 10px;text-align:center;background:var(--wash);font-size:12px;color:var(--muted);position:sticky;left:0}figcaption{display:flex;justify-content:space-between}figcaption b{text-align:left;font-size:14px}.figuretools{gap:4px}.diagram svg{min-width:760px}.tools strong{font-size:13px}}
+@media print{@page{size:A4;margin:12mm}#railBtn,aside,.figuretools,dialog,footer,#shade{display:none!important}main{margin:0;padding:0}body,table{font-size:10pt}h1{font-size:21pt}h2,h3,h4{break-after:avoid}figure,tr,pre{break-inside:avoid}.diagram>svg,.diagram>svg.dep,table{min-width:0}*{print-color-adjust:exact;-webkit-print-color-adjust:exact}.tbl,.diagram{overflow:visible}a{color:inherit}details{break-inside:avoid}}
+td{white-space:pre-line} .field{font-size:14px;font-weight:600}
+.change-item{padding:5px 0 2px;min-width:0}
+.change-item+.change-item{border-top:1px solid var(--rule);margin-top:8px;padding-top:23px}
+.change-item h4{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;font-size:16px;margin:0 0 7px;line-height:1.6;overflow-wrap:anywhere}
+.change-item h4>span:first-child{margin:0}.change-item h4 .tag,.change-item td .tag{margin:0;white-space:nowrap}
+.verb{display:inline-block;font:600 12px/22px ui-monospace,monospace;letter-spacing:.04em;padding:0 7px;border-radius:5px;color:var(--accent);background:var(--tint)}
+.change-item h4 a{font:500 13px ui-monospace,monospace}
+.route{display:block;width:fit-content;margin:8px 0 10px;font-size:14px;padding:2px 8px}
+.change-item p{font-size:14px;margin:5px 0;color:var(--muted)}
+.change-item .tbl{margin-top:10px}
+.change-item td{overflow-wrap:anywhere}
+.change-item td:first-child{white-space:normal;min-width:6em}
+.change-item .diff td:nth-child(2){white-space:nowrap}
+.diff table{table-layout:fixed;min-width:680px}
+.diff th:nth-child(1){width:19%}
+.diff th:nth-child(2){width:11%}
+.diff th:nth-child(3){width:14%}
+.diff th:nth-child(4){width:19%}
+.change-item .diff td:nth-child(4){min-width:8em}
+@media(max-width:560px){.change-item .diff table{min-width:630px}.change-item h4{font-size:15px;gap:7px}}
+@media print{.change-item h4,.route{break-after:avoid}.change-item+.change-item{padding-top:14px}}
+figure{scroll-margin-top:12px}
+@media print{.diagram>svg{min-width:0!important}.diagram::before,.tbl::before{display:none}}
+.entries table{min-width:690px}.entries td{vertical-align:middle}.entries td:first-child{font:600 14px ui-monospace,monospace}
+.entries td:nth-child(2),.entries td:nth-child(4){white-space:nowrap}
+.entries td:nth-child(3){width:32%}.entries td:last-child{width:26%}
+.entry-name{font-weight:550}.entry-name code{display:block;width:fit-content;font-weight:400;color:var(--muted);background:none;padding:0;margin-top:3px;font-size:12px}
+.flow{margin:22px 0 30px}.flow figcaption{display:flex;justify-content:space-between;padding:17px 22px 14px;gap:10px}
+.flow h4{font-size:18px;margin:0;scroll-margin-top:24px;overflow-wrap:anywhere}
+.flow h4 small{color:var(--muted);font-size:13px;font-weight:400;white-space:nowrap}
+.flow h4>span:first-child{margin-right:6px}
+.eyebrow .badge{background:none;font-size:13px;font-weight:500;color:var(--muted);padding:0}
+.flow-summary{margin:0 22px;padding:12px 17px;background:var(--wash);border-radius:7px;font-size:14px}
+.flow-summary ul{margin:3px 0 0;padding-left:18px;color:#334155}.flow-summary li{margin:0;padding-left:1px}.flow-summary li::marker{color:var(--muted)}
+.next-entry{display:flex;align-items:center;gap:8px 18px;flex-wrap:wrap;border-top:1px solid var(--rule);padding:10px 22px;font-size:14px;color:var(--muted)}
+.flow .figuretools{flex:none}.figuretools .btn{color:#64748B}.figuretools .btn:hover{color:var(--ink)}.flow .diagram{overscroll-behavior-x:contain}
+@media(max-width:620px){.flow figcaption{padding:12px}.flow h4{font-size:15px}.flow-summary{margin:0 12px;padding:9px 12px;font-size:13px}.flow .figuretools{gap:1px}.flow .diagram:before{content:"左右滑动查看完整时序图";position:sticky;left:0;display:block;text-align:center;padding-top:8px;color:var(--muted);font-size:12px}}
+@media print{.flow .diagram:before{display:none}.entries table{min-width:0}.entries td{padding:6px}.flow .diagram svg{max-height:210mm}.flow figcaption{padding:9px 14px}.flow-summary{font-size:12px;line-height:1.6}.flow{margin:10px 0}}
+.change-item details{border:0;border-radius:0;margin:8px 0}
+.change-item summary{padding:3px 0;width:fit-content;max-width:100%;font-size:14px;font-weight:500}
+.change-item summary::marker{font-size:.85em}
+.detail-body{padding:2px 0 9px}
+.detail-body p.field{color:var(--ink);margin:12px 0 6px;font-weight:600}
+.detail-body p.pending{color:var(--edit);margin:6px 0 9px}
+.detail-body p.source{font-size:13px;color:var(--muted)}
+.detail-body .tbl{border-radius:0;margin:6px 0 10px}
+.detail-body pre{padding:11px 15px;margin:4px 0 8px;background:var(--wash);border:0;border-radius:0}
+.detail-body td:first-child{white-space:normal;overflow-wrap:anywhere}
+@media(max-width:680px){.snapshot table{min-width:560px}}
+</style>
+</head>
+<body>
+<button id="railBtn" aria-expanded="false" aria-controls="toc"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24"><path d="M3 5h18 M3 12h18 M3 19h18"/></svg>目录</button>
+<div id="shade"></div><aside><nav id="toc" aria-label="文档目录"></nav></aside>
+<template id="figure-tools"><div class="figuretools"><button class="btn" data-zoom title="放大查看" aria-label="放大全图"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24"><path d="M4 9V4h5 M15 4h5v5 M4 15v5h5 M15 20h5v-5"/></svg></button><button class="btn" data-export title="保存 SVG" aria-label="保存 SVG"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/></svg></button></div></template>
+<main><article id="plan"></article></main>
+<noscript>请启用 JavaScript，以便在本地显示技术方案和图表。</noscript>
+<script>
+/* 固定组件。颜色来自 CSS 变量；业务内容统一按纯文本插入。 */
+(()=>{
+'use strict';
+const box=document.querySelector('#plan');
+let parent=box;
+const e=(tag,cls='',value='')=>{
+  const n=document.createElement(tag);
+  if(cls)n.className=cls;
+  n.textContent=value??'';
+  return n;
+};
+function put(tag,value,cls=''){
+  const n=e(tag,cls,value);parent.append(n);return n;
+}
+function ref(label,url){
+  if(!url || !['http:','https:','file:'].includes(new URL(url,location.href).protocol) ||
+     (/^file:/i.test(url)&&location.protocol!=='file:'))return e('span','',label);
+  const a=e('a','',label);a.href=url;return a;
+}
+function heading(num,name){
+  const h=e('h'+(num.split('.').length+1));
+  h.dataset.num=num;h.dataset.label=name;
+  h.id='s'+num.replaceAll('.','-');h.append(e('span','',num),' '+name);
+  return h;
+}
+function head(num,name){parent.append(heading(num,name))}
+function note(msg){put('p',msg||'〈说明本节省略的原因〉','note')}
+function tag(status){
+  const cls=({新增:'new',修改:'change',删除:'removed',待确认:'change'})[status]||'';
+  return e('span','tag '+cls,status);
+}
+function sub(title,item={},method=''){
+  const h=heading(parent.dataset.num,title);
+  h.dataset.label=item.名称||item.表名||title;
+  parent.append(h);
+  if(method)h.append(e('span','verb',method));
+  if(item.锚点)parent.id=item.锚点;
+  if(item.操作)h.append(tag(item.操作));
+  for(const id of item.关联||[])h.append(ref(id,'#'+id));
+}
+function list(items,rich=false){
+  const ul=put('ul');
+  for(const value of items){
+    const li=e('li');
+    if(rich)li.append(e('strong','',value[0]),'　'+value[1]);else li.textContent=value;
+    ul.append(li);
+  }
+}
+function table(headers,rows){
+  if(!rows?.length)return;
+  const wrap=put('div','','tbl'),t=e('table'),h=t.createTHead().insertRow(),b=t.createTBody();
+  wrap.append(t);
+  headers.split('|').forEach(x=>h.append(e('th','',x)));
+  for(const row of rows){
+    const r=b.insertRow();
+    for(const item of row){
+      const td=r.insertCell();
+      if(item instanceof Node)td.append(item);
+      else td.textContent=item??'—';
+    }
+  }
+}
+function props(o,keys){
+  const a=keys.filter(k=>o[k]).map(k=>[k,o[k]]);
+  if(a.length)table('属性|内容',a);
+}
+function delta(rows,prefix=''){
+  if(!rows?.length)return;
+  table(prefix+'字段|操作|变更前|变更后|说明',rows.map(([f,k,...v])=>[e('code','',f),tag(k),...v]));
+  parent.lastElementChild.classList.add('diff');
+}
+// 只折叠补充材料。沿用正文的表格和代码渲染，避免另一套展示规则。
+function disclosure(title,render,kind=''){
+  const outer=parent,d=put('details','',kind);
+  d.append(e('summary','',title));
+  parent=e('div','detail-body');d.append(parent);
+  try{render()}finally{parent=outer}
+}
+function fields(a,title=''){
+  if(!a)return;
+  if(typeof a==='string'){put('p',a);return}
+  if(title&&(a.类型名||a.字段?.length||!a.差异?.length))put('p',title+(a.类型名?' · '+a.类型名:''),'field');
+  if(a.说明)put('p',a.说明);
+  table('字段|类型|必填|说明',a.字段);delta(a.差异,title);
+  if(a.JSON!=null){
+    const show=()=>put('pre',JSON.stringify(a.JSON,null,2));
+    if(parent.classList.contains('detail-body'))show();
+    else disclosure('查看'+title+' JSON 示例',show);
+  }
+}
+function finalState(item,name,check,render){
+  const after=item.变更后||{},src=after.依据;
+  const pending=after.待确认||(!src?.[0]?'缺少可核查的现状依据。':check(after));
+  const title='查看变更后'+(pending?name+'（待确认）':'完整'+name);
+  disclosure(title,()=>{
+    if(pending)put('p','待确认 · '+pending,'pending');
+    render(after);
+    if(src?.[0])put('p','现状依据 · ','source').append(ref(src[0],src[1]));
+  },'snapshot');
+}
+function checkRows(rows,diffs,kind){
+  if(!Array.isArray(rows))return '缺少变更后的'+kind+'清单。';
+  const names=new Set(rows.map(r=>r[0]));
+  for(const [field,op] of diffs||[]){
+    if(names.has(field)===(op==='删除'))return kind+'「'+field+'」与增量不一致，请核对。';
+  }
+}
+function api(a){
+  const http=/^([A-Z]+)\s+(\/.*)$/i.exec(a.标识||'');
+  sub([a.名称,a.服务].filter(Boolean).join(' · '),a,http?http[1].toUpperCase():'');
+  if(http)put('code',http[2],'route');
+  else if(a.标识)put('pre',a.标识);
+  if(a.说明)put('p',a.说明);
+  if(a.操作==='删除'||a.操作==='复用')return;
+  fields(a.请求,'请求');fields(a.响应,'响应');
+  if(a.操作==='修改'){
+    finalState(a,'接口协议',s=>checkRows(s.请求?.字段,a.请求?.差异,'请求字段')||
+      checkRows(s.响应?.字段,a.响应?.差异,'响应字段'),s=>{
+        fields(s.请求,'请求');fields(s.响应,'响应');
+      });
+  }
+}
+function mq(a){
+  sub(a.名称+' · '+a.角色,a);
+  props(a,['Topic','Tag','生产服务','消费服务','发送时机','消费组','动作','说明']);
+  if(a.协议引用)put('p').append(ref('查看消息协议',a.协议引用));
+  if(a.操作==='删除'||a.操作==='复用')return;
+  if(a.字段?.length||a.差异?.length||a.JSON!=null)fields({...a,说明:''});
+  if(a.操作==='修改'&&(a.差异?.length||a.变更后)){
+    finalState(a,'消息协议',s=>checkRows(s.字段,a.差异,'消息字段'),s=>fields(s));
+  }
+}
+function job(a){
+  sub(a.名称,a);props(a,['服务','频率','范围','动作']);
+}
+function database(a){
+  sub(a.表名+' · '+a.用途,a);
+  if(a.说明)put('p',a.说明);
+  if(a.操作==='复用')return;
+  const columns='字段|类型|可空|默认值|说明';
+  if(a.操作!=='删除'){
+    table(columns,a.字段);delta(a.差异);
+    if(a.约束)put('p',a.约束);
+    table('索引名称|操作|有序字段|唯一|用途',a.索引);
+  }
+  if(a.DDL)disclosure(a.操作==='新增'?'查看完整建表 DDL':'查看本次变更 DDL',()=>put('pre',a.DDL),'ddl');
+  if(a.操作==='修改'){
+    finalState(a,'表结构',s=>checkRows(s.字段,a.差异,'字段')||
+      checkRows(s.索引,a.索引,'索引')||(!s.约束&&'缺少主键及约束说明。'),s=>{
+        if(s.字段?.length){put('p','字段','field');table(columns,s.字段)}
+        if(s.约束){put('p','主键及约束','field');put('p',s.约束)}
+        if(s.索引?.length){
+          put('p','索引','field');table('索引名称|有序字段|唯一|用途',s.索引);
+        }else if(Array.isArray(s.索引))put('p','无索引。');
+      });
+  }
+  if(typeof a.存量数据==='string')note(a.存量数据);
+  else table('存量数据范围|处理策略|原因',a.存量数据);
+}
+function decision(a){
+  sub(a.名称,a);
+  const data={...a};
+  if(Array.isArray(a.复用依据))data.复用依据=ref(...a.复用依据);
+  props(data,['模块','现有能力','决策','理由','复用依据','待确认']);
+}
+const parts=[
+  ['关键技术决策','关键技术决策',decision],['HTTP','HTTP 接口变更',api],['RPC','RPC 接口变更',api],
+  ['MQ','MQ 消息变更',mq],['定时任务','定时任务变更',job],['数据库','数据库变更',database]
+];
+// 目录、正文和跨章节引用共用同一份编号，避免空类别造成跳号或链接错位。
+function detailOutline(repos){
+  const outline=[];
+  for(const r of repos){
+    if(r.类型!=='后端')continue;
+    const id=String(outline.length+4),sections=[];
+    for(const [key,name,view] of parts){
+      const items=r.详细设计?.[key];
+      if(!Array.isArray(items)||!items.length)continue;
+      sections.push({id:id+'.'+(sections.length+1),key,name,view,items});
+    }
+    if(sections.length)outline.push({id,name:r.名称,sections});
+  }
+  return outline;
+}
+function repo(r){
+  head(r.id.padStart(2,'0'),r.name+' 详细设计');
+  for(const {id,name,view,items} of r.sections){
+    head(id,name);
+    items.forEach((item,index)=>{
+      const group=e('section','change-item');
+      group.dataset.num=id+'.'+(index+1);
+      box.append(group);parent=group;
+      try{view(item)}finally{parent=box}
+    });
+  }
+}
+/* 通用 SVG 及图例。SVG 中写入解析后的色值，导出时不依赖页面样式。 */
+const css=getComputedStyle(document.documentElement);
+const color=v=>css.getPropertyValue('--'+v).trim();
+const ink=color('ink'),fg=color('muted'),line=color('rule'),paper=color('paper');
+const ctx=document.createElement('canvas').getContext('2d');
+function width(v,size=16){
+  ctx.font='550 '+size+'px -apple-system,"PingFang SC",sans-serif';
+  return Math.ceil(ctx.measureText(v).width);
+}
+function chart(id,title,mode,w,number){
+  const fig=put('figure');fig.id=id;
+  const cap=e('figcaption');
+  if(mode==='seq'){
+    fig.className='flow';
+    const h=heading(number,title);
+    h.append(e('small','',' ['+id+']'));cap.append(h);
+  }else cap.append(e('b','',title));
+  cap.append(document.querySelector('#figure-tools').content.cloneNode(true));fig.append(cap);
+  const wrap=e('div','diagram'),svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+  svg.setAttribute('class',mode);svg.setAttribute('aria-label',title);svg.setAttribute('role','img');
+  svg.setAttribute('font-family','-apple-system,PingFang SC,Microsoft YaHei,sans-serif');
+  svg.style.minWidth=(mode==='dep'?Math.max(440,Math.round(w*.59)):Math.round(w*.82))+'px';
+  wrap.append(svg);fig.append(wrap);
+  function shape(type,attrs,text='',parent=svg){
+    const n=document.createElementNS(svg.namespaceURI,type);
+    for(const [key,value] of Object.entries(attrs))n.setAttribute(key,value);
+    n.textContent=text;parent.append(n);return n;
+  }
+  const defs=shape('defs',{}),markers=new Map();
+  function path(d,stroke=fg,arrow='solid',dash=false,weight=2){
+    const a={d,stroke,'stroke-width':weight,fill:'none','stroke-linejoin':'round'};
+    if(dash)a['stroke-dasharray']='6 5';
+    if(arrow){
+      const key=stroke+arrow;
+      if(!markers.has(key)){
+        const name=id+'-arrow-'+markers.size;
+        const marker=shape('marker',{id:name,orient:'auto',viewBox:'0 0 12 12',refX:10,refY:6,markerWidth:14,markerHeight:14,markerUnits:'userSpaceOnUse'},'',defs);
+        shape('path',{d:'M1 1 L10 6 L1 11'+(arrow==='solid'?'Z':''),stroke,fill:arrow==='solid'?stroke:'none','stroke-width':1.6},'',marker);
+        markers.set(key,name);
+      }
+      a['marker-end']='url(#'+markers.get(key)+')';
+    }
+    shape('path',a);
+  }
+  function rect(x,y,width,height,fill=paper,stroke='none',rx=6){
+    shape('rect',{x,y,width,height,fill,stroke,rx,'stroke-width':1.6});
+  }
+  function text(x,y,t,size=16,weight=500,align='middle'){
+    return shape('text',{x,y,fill:ink,'font-size':size,'font-weight':weight,'text-anchor':align},t);
+  }
+  function end(h,canvasWidth=w){svg.setAttribute('viewBox',[0,0,canvasWidth,h].join(' '))}
+  return {fig,shape,rect,path,text,end};
+}
+function dependency(repos){
+  const byName=new Map(repos.map(r=>[r.名称,r])),depth=new Map(),busy=new Set();
+  if(byName.size!==repos.length)throw Error('仓库名称重复');
+  function rank(name){
+    if(depth.has(name))return depth.get(name);
+    if(!byName.has(name))throw Error('开发依赖未列入仓库清单：'+name);
+    if(busy.has(name))throw Error('仓库出现循环依赖：'+name);
+    busy.add(name);
+    const i=Math.max(-1,...(byName.get(name).依赖||[]).map(rank))+1;
+    busy.delete(name);depth.set(name,i);return i;
+  }
+  const cols=[];
+  repos.forEach(r=>(cols[rank(r.名称)]??=[]).push(r.名称));
+  const bw=Math.max(196,...repos.map(r=>width(r.名称,18)+52)),gap=108;
+  const W=Math.max(850,(bw+gap)*cols.length-gap+70),H=Math.max(...cols.map(c=>c.length))*92+22;
+  const xy=new Map(),edges=[];
+  for(const r of repos)for(const up of r.依赖||[])edges.push([up,r.名称]);
+  const pad=edges.filter(([a,b])=>rank(b)>rank(a)+1).length*15;
+  cols.forEach((c,i)=>c.forEach((v,j)=>xy.set(v,[W/2+(i-(cols.length-1)/2)*(bw+gap),pad+H/2+(j-(c.length-1)/2)*92])));
+  const g=chart('dep','仓库开发顺序','dep',W);
+  let row=10;
+  for(const [a,b] of edges){
+    const [x,y]=xy.get(a),[z,t]=xy.get(b),x0=x+bw/2,x1=z-bw/2-3;
+    let d='M'+x0+' '+y;
+    if(rank(b)>rank(a)+1){d+='H'+(x0+28)+'V'+row+'H'+(x1-28);row+=15}
+    else d+='H'+(x+z)/2;
+    g.path(d+'V'+t+'H'+x1);
+  }
+  for(const [s,[x,y]] of xy){g.rect(x-bw/2,y-27,bw,54,color('tint'),color('accent'));g.text(x,y+6,s,18,600)}
+  g.end(H+pad);
+}
+/* 入口数据只描述业务语义，编号、泳道、换行和箭头由模板统一绘制。 */
+const eid=i=>'E'+String(i+1).padStart(2,'0');
+function wrap(value,limit,size=15){
+  const out=[];
+  for(const line of String(value||'').split('\n')){
+    let s='';
+    for(const ch of line){
+      if(s&&width(s+ch,size)>limit){out.push(s);s=''}
+      s+=ch;
+    }
+    if(s)out.push(s);
+  }
+  return out;
+}
+function entryList(data,outline){
+  const entries=data.入口;
+  if(!Array.isArray(entries))throw Error('请按模板填写入口数组');
+  if(!entries.length){
+    if(!data.无入口原因)throw Error('请说明本次没有最外层入口的原因');
+    note(data.无入口原因);return;
+  }
+  const ids=new Set(entries.map((_,i)=>eid(i)));
+  const check=id=>{if(!ids.has(id))throw Error('入口编号不存在：'+id)};
+  for(const repo of data.仓库)for(const items of Object.values(repo.详细设计||{})){
+    if(Array.isArray(items))for(const item of items)(item.关联||[]).forEach(check);
+  }
+  head('3.2.1','入口清单');
+  const rows=entries.map((c,i)=>{
+    const id=eid(i);
+    if(!c.名称||!c.服务||!c.标识||!['HTTP','RPC','MQ 消费者','定时任务'].includes(c.类型))throw Error(id+' 请核对名称、类型、标识和所属服务');
+    const name=e('div','entry-name',c.名称);name.append(e('code','',c.标识));
+    const state=e('div');
+    if(c.省略原因){
+      if(c.步骤?.length||!Array.isArray(c.详见)||c.详见.length!==2)throw Error(id+' 省略时只填原因和对应协议章节，不填步骤');
+      const [repoName,key]=c.详见;
+      const target=outline.find(r=>r.name===repoName)?.sections.find(s=>s.key===key);
+      if(!target)throw Error(id+' 引用的详细设计为空或不存在：'+repoName+' / '+key);
+      const matches=target.items.flatMap((item,j)=>item.关联?.includes(id)?[j+1]:[]);
+      const dest=matches.length===1?target.id+'.'+matches[0]:target.id;
+      state.append('省略，'+c.省略原因+'。',ref('见 '+dest,'#s'+dest.replaceAll('.','-')));
+    }else{
+      if(!Array.isArray(c.流程变更)||!c.流程变更.length||!Array.isArray(c.步骤)||!c.步骤.length)throw Error(id+' 缺少流程变更或步骤');
+      state.append(ref('查看时序图 ↓','#'+id));
+    }
+    (c.后续入口||[]).forEach(check);
+    return [id,c.类型,name,c.服务,state];
+  });
+  table('编号|入口类型|业务名称与标识|所属服务|时序图',rows);
+  const index=parent.lastElementChild;index.classList.add('entries');
+  index.querySelectorAll('tbody tr').forEach((tr,i)=>{
+    if(entries[i].省略原因)tr.id=eid(i);
+  });
+  let seqNo=1;
+  entries.forEach((c,i)=>{
+    if(!c.省略原因)seq(c,eid(i),data.泳道名称||{},entries,'3.2.'+(++seqNo));
+  });
+}
+function seq(c,id,labels,entries,number){
+  const lanes=new Set();
+  function inspect(rows){
+    if(!Array.isArray(rows)||!rows.length)throw Error(id+' 步骤不能为空');
+    for(const r of rows){
+      if(typeof r==='string'&&r.trim())continue;
+      if(Array.isArray(r)){
+        const [a,b,k,act,api]=r;
+        if(!a||!b||!act||r.length>5||!['HTTP','RPC','定时任务','异步发送','异步消费','内部','返回'].includes(k))throw Error(id+' 交互格式有误：'+r);
+        if(!['内部','返回'].includes(k)&&!api)throw Error(id+' 缺少技术标识：'+act);
+        if((k==='内部'||k==='定时任务')&&a!==b)throw Error(id+' 内部动作和定时触发请使用同一泳道');
+        lanes.add(a);lanes.add(b);
+      }else if(r?.分支?.length){
+        for(const b of r.分支){if(!b.条件)throw Error(id+' 缺少分支条件');inspect(b.步骤)}
+      }else if(r?.并行?.length)inspect(r.并行);
+      else throw Error(id+' 无法识别的流程步骤');
+    }
+  }
+  inspect(c.步骤);
+  if(!lanes.has(c.服务))throw Error(id+' 步骤中缺少所属服务 '+c.服务);
+  const names=[...lanes],n=names.length;
+  const W=Math.max(990,n*Math.max(228,...names.map(v=>Math.max(width(v,14),width(labels[v]||'',16))+48)));
+  const pitch=W/n,X=v=>pitch*(names.indexOf(v)+.5);
+  const g=chart(id,c.名称,'seq',W,number),fig=g.fig;
+  const summary=e('div','flow-summary');
+  summary.append(e('strong','','本次流程变更'));
+  const ul=e('ul');for(const change of c.流程变更)ul.append(e('li','',change));summary.append(ul);
+  fig.querySelector('.diagram').before(summary);
+  if(c.后续入口?.length){
+    const next=e('div','next-entry','后续入口');
+    c.后续入口.forEach(key=>next.append(ref(key+'　'+entries[Number(key.slice(1))-1].名称,'#'+key)));
+    fig.append(next);
+  }
+  const soft=color('kept'),muted=fg;
+  const label=(x,y,s,size=15,w=500,a='middle',fill=ink,bg=paper)=>{
+    const t=g.text(x,y,s,size,w,a);
+    t.setAttribute('fill',fill);
+    if(bg){t.setAttribute('paint-order','stroke');t.setAttribute('stroke',bg);t.setAttribute('stroke-width','5');t.setAttribute('stroke-linejoin','round')}
+  };
+  const rule=(x,y,to,dash=false)=>g.path('M'+x+' '+y+'H'+to,line,false,dash,1.2);
+  function arrow(x,to,y,k){
+    const back=k==='返回',open=back||k.startsWith('异步');
+    g.path('M'+x+' '+y+'H'+(to+(x<to?-2:2)),fg,open?'open':'solid',back,1.8);
+  }
+  label(24,33,'改造后时序图',16,650,'start');
+  ['同步调用','返回','异步消息'].forEach((k,i)=>{
+    const x=W-[360,230,128][i];arrow(x,x+36,28,k);label(x+44,33,k,14,500,'start',muted);
+  });
+  for(const v of names){
+    const x=X(v),w=Math.max(180,width(v,14)+28,width(labels[v]||'',16)+28);
+    g.rect(x-w/2,53,w,58,soft,line,8);
+    if(labels[v]&&labels[v]!==v){
+      label(x,77,labels[v],16,600,'middle',ink,'');
+      label(x,98,v,14,450,'middle',muted,'');
+    }else label(x,88,v,16,600,'middle',ink,'');
+  }
+  const lifelines=names.map(v=>g.shape('path',{stroke:'#B2BECC','stroke-width':1.3,'stroke-dasharray':'5 5',fill:'none'}));
+  let y=117;
+  function band(msg,depth=0,strong=false){
+    const left=24+depth*15,lines=wrap(msg,W-2*left-42);
+    const h=lines.length*22+14;
+    g.rect(left,y+3,W-left*2,h,strong?soft:color('wash'),'none',5);
+    lines.forEach((s,i)=>label(left+16,y+26+i*22,s,15,strong?600:500,'start',ink,''));
+    y+=h+6;
+  }
+  function measure(r){
+    const [a,b,k,act,api]=r,x=X(a),to=X(b),self=x===to;
+    const side=x>W/2?-1:1;
+    const limit=self?(n===1?W*.39:Math.min(2*pitch-55,(side>0?W-x:x)-106)):Math.abs(to-x)-16;
+    const title=k.startsWith('异步')?k+' · '+act:act;
+    const rows=wrap(title,limit,16).map(s=>[s,16,550,ink]);
+    if(api)for(const s of wrap((k.startsWith('异步')?'Topic · ':'')+api,limit,14))rows.push([s,14,450,muted]);
+    return {x,to,k,side,self,rows,h:Math.max(rows.length*22+32,self?64:54)};
+  }
+  function draw(m,bottom){
+    const {x,to,k,self,side,rows}=m;
+    const cx=self?x+side*49:(x+to)/2;
+    const ty=bottom-12-(rows.length-1)*22;
+    if(self){
+      g.path('M'+x+' '+(bottom-32)+'h'+(side*31)+'v32H'+(x+side*2),fg,'solid',false,1.8);
+    }else arrow(x,to,bottom,k);
+    rows.forEach(([s,size,w,fill],i)=>{
+      label(cx,ty+i*22,s,size,w,self?(side>0?'start':'end'):'middle',fill);
+    });
+  }
+  function alternatives(items,depth){
+    const x=17+depth*15,top=y+5;
+    y+=5;g.rect(x,y,W-2*x,39,soft,'none',6);
+    label(x+17,y+25,'以下分支只执行一个',15,600,'start',muted,'');y+=39;
+    const aligned=items.some(b=>b.步骤.length===1&&Array.isArray(b.步骤[0])&&b.步骤[0][2]==='返回'&&X(b.步骤[0][0])>X(b.步骤[0][1]));
+    items.forEach((b,i)=>{
+      rule(x,y,W-x,i>0);
+      const key=i<26?String.fromCharCode(65+i):String(i+1);
+      const single=b.步骤.length===1&&Array.isArray(b.步骤[0])&&b.步骤[0][2]==='返回';
+      const from=single?X(b.步骤[0][0]):0;
+      const compact=single&&from>X(b.步骤[0][1])&&width(b.条件,16)<W-from-x-60;
+      const actor=Array.isArray(b.步骤[0])?X(b.步骤[0][0]):0;
+      const indent=aligned&&actor>W*.2&&actor<W*.6&&width(b.条件,16)<W-actor-x-60;
+      const left=compact?from+31:indent?actor+31:x+56;
+      const lines=wrap(b.条件,W-left-x-20,16);
+      const m=compact?measure(b.步骤[0]):null,hh=compact?Math.max(66,m.h+8):lines.length*23+19;
+      const cy=y+(compact?hh/2:21);
+      g.rect(x+15,cy-13,27,26,soft,line,6);label(x+28.5,cy+5,key,14,650,'middle',muted,'');
+      lines.forEach((s,j)=>label(left,cy+5+j*23,s,16,600,'start'));
+      if(compact){draw(m,y+hh-17);y+=hh}
+      else{y+=hh;run(b.步骤,depth+1);y+=6}
+    });
+    g.rect(x,top,W-2*x,y-top,'none','#AFBAC9',8);y+=8;
+  }
+  function run(steps,depth=0){
+    for(const r of steps){
+      if(typeof r==='string')band(r,depth);
+      else if(Array.isArray(r)){const m=measure(r);y+=m.h;draw(m,y-13)}
+      else if(r.分支)alternatives(r.分支,depth);
+      else{
+        band(r.说明||'以下动作互不等待',depth,true);
+        const [a,b]=r.并行;
+        if(r.并行.length===2&&Array.isArray(a)&&Array.isArray(b)&&a[0]===b[0]&&(X(a[1])-X(a[0]))*(X(b[1])-X(b[0]))<0){
+          const left=measure(a),right=measure(b);y+=Math.max(left.h,right.h);
+          draw(left,y-13);draw(right,y-13);
+        }else run(r.并行,depth+1);
+      }
+    }
+  }
+  run(c.步骤);
+  lifelines.forEach((n,i)=>n.setAttribute('d','M'+X(names[i])+' 111V'+(y-6)));
+  g.end(y+14);
+}
+function render(data){
+  const {仓库:repos}=data;
+  document.title=data.标题+' · 技术方案';
+  const isBlank=data.标题==='〈技术方案标题〉';
+  if(isBlank){
+    const guide=document.getElementById('plan-guide');
+    if(guide)box.before(guide.content.cloneNode(true));
+  }else if(data.标记){
+    put('div','','eyebrow').append(e('span','badge',data.标记),data.系统||'');
+  }
+  put('h1',data.标题);
+  const src=put('div','','sources');
+  src.append(ref(data.关联需求?'需求文档':'〈关联需求〉',data.关联需求));
+  if(data.服务现状)src.append(ref('服务现状',data.服务现状));
+  head('01','需求概述');
+  put('p',data.目标);list(data.范围);
+  head('02','仓库与依赖');
+  head('2.1','涉及仓库清单');
+  if(repos.length)table('仓库名称|类型|变更内容',repos.map(r=>[ref(r.名称,r.地址),r.类型,r.改动]));
+  else note(data.无仓库原因);
+  if(data.仓库说明)put('p',data.仓库说明,'note').id='repo-note';
+  head('2.2','开发依赖与顺序');
+  if(repos.length)dependency(repos);else note(data.无仓库原因);
+  head('03','总体设计');
+  head('3.1','核心设计思路');list(data.设计思路,true);
+  const outline=detailOutline(repos);
+  head('3.2','最外层入口时序图');entryList(data,outline);
+  if(outline.length)outline.forEach(repo);
+  else {head('04','详细设计');note(data.详细设计省略原因)}
+  for(const link of box.querySelectorAll('.entries a,.change-item h4 a,.next-entry a')){
+    if(link.hash&&!document.getElementById(link.hash.slice(1)))throw Error('关联章节或入口不存在：'+link.textContent);
+  }
+  if(data.页脚)put('footer',data.页脚);
+}
+try{render(JSON.parse(document.getElementById('plan-data').textContent))}
+catch(err){
+  box.replaceChildren();put('h1','请检查模板填充区');note(err.message);
+  console.error(err);
+}
+})();
+</script>
+<dialog id="zoom"><div class="tools"><strong>图形详情</strong><button class="btn" id="minus">缩小</button><button class="btn" id="plus">放大</button><button class="btn" data-close>关闭</button></div><div id="canvas"></div></dialog>
+<script>
+const $=s=>document.querySelector(s),all=s=>Array.from(document.querySelectorAll(s));
+const nav=$('nav'),heads=all('article h2,article h3,article h4'),links=[];
+const el=(tag,txt='')=>{const e=document.createElement(tag);e.textContent=txt;return e};
+const rail=$('#railBtn');
+function menu(open){
+  document.body.classList.toggle('menu',open);
+  rail.setAttribute('aria-expanded',String(open));
+}
+rail.onclick=()=>menu(!document.body.classList.contains('menu'));
+document.addEventListener('click',e=>{
+  if(e.target.closest('a,#shade'))menu(false);
+  if(e.target.matches('[data-close]'))e.target.closest('dialog').close();
+});
+addEventListener('keydown',e=>{if(e.key==='Escape'&&document.body.classList.contains('menu')){menu(false);rail.focus()}});
+let group=nav;
+heads.forEach((h,i)=>{
+  const level=Number(h.tagName[1]);
+  const row=el('div'),a=el('a');
+  a.href='#'+h.id;
+  a.append(el('span',h.dataset.num),el('span',h.dataset.label));
+  row.className='level'+(level-1);row.append(a);
+  (level===4?group:nav).append(row);links.push(a);
+  if(level!==3||heads[i+1]?.tagName!=='H4')return;
+  const children=el('div'),toggle=el('button');
+  group=children;children.hidden=true;children.id='children-'+h.id;
+  const expand=v=>{children.hidden=!v;toggle.setAttribute('aria-expanded',String(v))};
+  toggle.setAttribute('aria-controls',children.id);toggle.setAttribute('aria-label','切换 '+h.dataset.label+' 子目录');
+  toggle.onclick=()=>{expand(children.hidden);sync()};expand(false);
+  a.addEventListener('click',()=>{expand(true);requestAnimationFrame(sync)});
+  row.append(toggle);nav.append(children);
+});
+let last=-1;
+function sync(){
+  if(!heads.length)return;
+  const limit=innerWidth<=920?100:55;
+  let i=Math.max(0,heads.findLastIndex(h=>h.getBoundingClientRect().top<=limit));
+  const target=document.getElementById(location.hash.slice(1));
+  if(scrollY+innerHeight>=document.documentElement.scrollHeight-2){
+    const ix=heads.indexOf(target);
+    i=ix>=0&&target.getBoundingClientRect().top>=0?ix:heads.length-1;
+  }
+  // 滚动正文时不展开子目录。折叠时仅标记所属的二级标题。
+  const parent=links[i].parentElement.parentElement;
+  if(parent!==nav&&parent.hidden)i=links.indexOf(parent.previousElementSibling.querySelector('a'));
+  if(i===last)return;
+  if(last>=0)links[last].removeAttribute('aria-current');
+  last=i;const link=links[i];
+  link.setAttribute('aria-current','location');
+  const item=link.getBoundingClientRect(),pane=nav.getBoundingClientRect();
+  if(item.top<pane.top||item.bottom>pane.bottom)nav.scrollTop+=item.top-pane.top-pane.height*.4;
+}
+addEventListener('scroll',sync,{passive:true});addEventListener('resize',sync);addEventListener('hashchange',sync);sync();
+const zoom=$('#zoom');let factor=1;
+function scale(d){factor=Math.max(.55,Math.min(10,factor+d));let s=$('#canvas .diagram svg');s.style.minWidth='0';s.style.width=Math.round(factor*100)+'%'}
+$('#minus').onclick=()=>scale(-.2);$('#plus').onclick=()=>scale(.2);
+all('[data-zoom]').forEach(b=>b.onclick=()=>{
+ const f=b.closest('figure').cloneNode(true);f.removeAttribute('id');f.querySelector('.figuretools').remove();
+ f.querySelector('h4')?.removeAttribute('id');
+ f.querySelectorAll('marker').forEach(n=>n.id='z'+n.id);
+ f.querySelectorAll('[marker-end]').forEach(n=>n.setAttribute('marker-end',n.getAttribute('marker-end').replace('#','#z')));
+ f.querySelectorAll('a').forEach(a=>a.onclick=()=>zoom.close());
+ $('#canvas').replaceChildren(f);zoom.showModal();factor=Math.max(1,960/zoom.clientWidth);scale(0)
+});
+all('[data-export]').forEach(b=>b.onclick=()=>{
+ const fig=b.closest('figure'),svg=fig.querySelector('.diagram svg').cloneNode(true),vb=svg.viewBox.baseVal,w=vb.width;
+ const name=fig.querySelector('figcaption h4,figcaption b').textContent;
+ const ns=svg.namespaceURI,ctx=document.createElement('canvas').getContext('2d');
+ const add=(tag,attrs,t='')=>{const s=document.createElementNS(ns,tag);for(const k in attrs)s.setAttribute(k,attrs[k]);s.textContent=t;return s};
+ const lines=[];
+ function appendLine(text,size=15,weight=450){
+   ctx.font=weight+' '+size+'px -apple-system,"PingFang SC",sans-serif';
+   let part='';
+   for(const ch of text){
+     if(ctx.measureText(part+ch).width>w-76){lines.push({part,size,weight});part=''}
+     part+=ch;
+   }
+   lines.push({part,size,weight});
+ }
+ appendLine(name,21,650);
+ const items=fig.querySelectorAll('.flow-summary li');
+ if(items.length)appendLine('本次流程变更',16,600);
+ for(const row of items)appendLine('•  '+row.textContent);
+ const more=Array.from(fig.querySelectorAll('.next-entry a'),a=>a.textContent).join('　');
+ const top=lines.length*26+32,height=vb.height+top+(more?42:0);
+ svg.removeAttribute('style');svg.setAttribute('viewBox',[0,-top,w,height].join(' '));
+ svg.setAttribute('width',w);svg.setAttribute('height',height);
+ svg.prepend(add('rect',{x:0,y:-top,width:w,height,fill:'#FFFFFF'}));
+ lines.forEach(({part,size,weight},i)=>svg.append(add('text',{x:26,y:38-top+i*26,'font-size':size,'font-weight':weight,fill:'#0F172A'},part)));
+ if(more)svg.append(add('text',{x:26,y:vb.height+19,'font-size':15,fill:'#475569'},'后续入口　'+more));
+ const a=el('a');a.href=URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(svg)],{type:'image/svg+xml'}));a.download=name+'.svg';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000)
+});
+</script></body></html>

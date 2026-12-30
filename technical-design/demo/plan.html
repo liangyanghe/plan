@@ -1,0 +1,1591 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>技术方案模板</title>
+<script id="plan-data" type="application/json">
+{
+  "标题": "订单超时关闭与支付冲突处理",
+  "标记": "示例方案",
+  "系统": "商城订单系统",
+  "关联需求": "requirement.md",
+  "服务现状": "service-overview.md",
+  "目标": "订单创建满 30 分钟后，自动关闭仍未付款的订单，释放预占库存。",
+  "范围": [
+    "主动取消和超时关闭前都要核实支付状态。已付款不关单，结果未明时保留库存。",
+    "区分用户主动取消和超时关闭。历史超时订单分批处理，取消成功后异步释放库存。",
+    "若关单后才确认收款，订单保持已取消，按实收金额原路退款一次。"
+  ],
+  "设计思路": [
+    [
+      "关单前核实支付状态。",
+      "主动取消和超时关单都由订单服务向支付服务核实。已收款则拒绝取消，支付中或结果未知则暂缓处理，保留预占库存。"
+    ],
+    [
+      "取消成功后异步释放库存。",
+      "订单服务记录取消来源并发布取消事件，库存服务只释放仍被预占的库存。用户无需等待库存释放。"
+    ],
+    [
+      "支付与取消只能有一个生效。",
+      "若支付先生效，订单继续履约并扣减库存。若取消先生效，订单保持已取消，后到的收款按实收金额原路退款一次。"
+    ]
+  ],
+  "仓库说明": "示例仓库链接指向本文相关说明。商城从订单详情接口读取取消来源，历史来源未知时显示「已取消」。",
+  "仓库": [
+    {
+      "名称": "order-service",
+      "类型": "后端",
+      "地址": "#s04",
+      "改动": "核实支付、扫描超时订单、发布取消事件，处理关单后的收款。",
+      "依赖": [],
+      "详细设计": {
+        "关键技术决策": [
+          {
+            "名称": "两种入口共用关单规则",
+            "操作": "修改",
+            "决策": "扩展现有取消逻辑。保留用户身份校验，超时入口另验订单年龄。两者均先核实支付，再对待支付状态执行条件更新。仅在状态变更成功时，在同一事务写入取消事件，提交后异步投递。",
+            "理由": "统一两种入口的业务校验，避免订单已取消却没有释放库存的事件记录。",
+            "复用依据": [
+              "订单模块的 CancelOrder 和 MarkCancelled",
+              "service-overview.md"
+            ],
+            "关联": [
+              "E02",
+              "E03"
+            ]
+          },
+          {
+            "名称": "取消事件可靠投递",
+            "操作": "新增",
+            "模块": "order-server 消息投递",
+            "决策": "订单服务启动时恢复待发记录。取消事务提交后唤醒内部投递协程，按待发记录发布消息，收到 Kafka 确认才标记已发。失败时退避重试，服务重启后继续投递。",
+            "理由": "用户响应无需等待消息发送。投递已成功但确认丢失时可能重复发送，库存服务按订单和预占状态防止重复释放。",
+            "关联": [
+              "E02",
+              "E03"
+            ]
+          },
+          {
+            "名称": "支付结果不确定时保留订单",
+            "决策": "支付中或结果未知时，本次不取消。扫描按创建时间和 ID 继续翻页，暂未确认的记录留待下一轮。",
+            "理由": "查询只能反映当时状态。暂缓关单可避免误取消，继续翻页可避免阻塞其他订单。",
+            "复用依据": [
+              "支付服务的查询契约",
+              "service-overview.md"
+            ],
+            "关联": [
+              "E02",
+              "E03"
+            ]
+          },
+          {
+            "名称": "取消后确认收款，按支付流水退款",
+            "操作": "新增",
+            "决策": "若待支付更新未生效，重新读取终态。只有已取消才调用 Refund。业务退款单号固定为 close-{paymentId}，重试沿用同一单号。支付服务受理或返回原退款单后再确认消息。",
+            "理由": "以同一退款单号防止消息重试引发重复退款。受理不代表到账。",
+            "复用依据": [
+              "HandlePaymentSucceeded 与 PaymentService.Refund",
+              "service-overview.md"
+            ],
+            "待确认": "同一退款单号可以去重，但历史人工退款可能使用其他单号。上线前需核实支付方能否按支付流水识别已有退款，避免对同笔收款重复退款。",
+            "关联": [
+              "E05"
+            ]
+          }
+        ],
+        "HTTP": [
+          {
+            "名称": "查询订单详情",
+            "标识": "GET /api/orders/detail",
+            "操作": "修改",
+            "请求": "请求参数无变更。响应增加取消来源，供商城区分关单原因。",
+            "响应": {
+              "差异": [
+                [
+                  "cancelSource",
+                  "新增",
+                  "—",
+                  "string，选填",
+                  "USER 主动取消，TIMEOUT 超时关闭。未取消或来源未知时省略。"
+                ]
+              ]
+            },
+            "关联": [
+              "E01"
+            ],
+            "变更后": {
+              "依据": [
+                "服务现状 · 订单详情",
+                "service-overview.md"
+              ],
+              "待确认": "现状仅列出部分响应字段。需核对原接口的请求参数、完整响应字段、类型和必填性。以下为已知部分。",
+              "请求": {
+                "说明": "请求不变，现有参数清单待核对。"
+              },
+              "响应": {
+                "字段": [
+                  [
+                    "orderId",
+                    "待确认",
+                    "待确认",
+                    "订单 ID。"
+                  ],
+                  [
+                    "status",
+                    "待确认",
+                    "待确认",
+                    "订单状态。"
+                  ],
+                  [
+                    "createdAt",
+                    "待确认",
+                    "待确认",
+                    "订单创建时间。"
+                  ],
+                  [
+                    "cancelSource",
+                    "string",
+                    "否",
+                    "USER 主动取消，TIMEOUT 超时关闭。未取消或来源未知时省略。"
+                  ]
+                ]
+              }
+            }
+          },
+          {
+            "名称": "用户主动取消订单",
+            "标识": "POST /api/orders/cancel",
+            "操作": "修改",
+            "请求": "请求参数无变更。保留 success 的含义，补充未取消的原因。",
+            "响应": {
+              "差异": [
+                [
+                  "reason",
+                  "新增",
+                  "—",
+                  "string，选填",
+                  "PAID 已支付，PENDING 暂不能确认，STATE_CHANGED 状态已变。仅失败时返回。"
+                ]
+              ]
+            },
+            "关联": [
+              "E02"
+            ],
+            "变更后": {
+              "依据": [
+                "服务现状 · 主动取消",
+                "service-overview.md"
+              ],
+              "请求": {
+                "字段": [
+                  [
+                    "orderId",
+                    "int64",
+                    "是",
+                    "要取消的订单 ID。"
+                  ]
+                ],
+                "JSON": {
+                  "orderId": 10001
+                }
+              },
+              "响应": {
+                "字段": [
+                  [
+                    "success",
+                    "bool",
+                    "是",
+                    "是否取消成功。"
+                  ],
+                  [
+                    "reason",
+                    "string",
+                    "否",
+                    "PAID 已支付，PENDING 暂不能确认，STATE_CHANGED 状态已变。仅失败时返回。"
+                  ]
+                ],
+                "JSON": {
+                  "success": false,
+                  "reason": "PAID"
+                }
+              }
+            }
+          }
+        ],
+        "RPC": [
+          {
+            "名称": "超时关单",
+            "操作": "新增",
+            "服务": "OrderService",
+            "标识": "CancelTimeoutOrder(ctx context.Context, req *CancelOrderRequest) (*CancelOrderResponse, error)",
+            "请求": {
+              "类型名": "CancelOrderRequest",
+              "字段": [
+                [
+                  "orderId",
+                  "int64",
+                  "是",
+                  "待复核的订单 ID。由服务端校验订单年龄。"
+                ]
+              ]
+            },
+            "响应": {
+              "类型名": "CancelOrderResponse",
+              "字段": [
+                [
+                  "result",
+                  "string",
+                  "是",
+                  "CANCELLED 已取消，SKIPPED 不符合条件，RETRY 稍后再核实。"
+                ]
+              ]
+            },
+            "关联": [
+              "E03"
+            ]
+          }
+        ],
+        "MQ": [
+          {
+            "名称": "订单取消事件",
+            "角色": "生产者",
+            "操作": "新增",
+            "锚点": "order-cancelled",
+            "Topic": "ORDER_CANCELLED",
+            "生产服务": "order-server",
+            "消费服务": "stock-server",
+            "发送时机": "订单取消事务提交后。",
+            "字段": [
+              [
+                "orderId",
+                "int64",
+                "是",
+                "已取消的订单 ID，作为消息键。"
+              ],
+              [
+                "cancelSource",
+                "string",
+                "是",
+                "USER 或 TIMEOUT。"
+              ],
+              [
+                "cancelledAt",
+                "int64",
+                "是",
+                "取消时间，Unix 毫秒。"
+              ]
+            ],
+            "关联": [
+              "E02",
+              "E03"
+            ]
+          },
+          {
+            "名称": "支付成功事件",
+            "角色": "消费者",
+            "操作": "修改",
+            "Topic": "PAYMENT_SUCCEEDED",
+            "消费服务": "order-server",
+            "消费组": "order-payment",
+            "协议引用": "service-overview.md",
+            "动作": "收到已取消订单的实收通知时自动发起退款。",
+            "关联": [
+              "E05"
+            ],
+            "说明": "仅修改消费逻辑，消息字段不变。"
+          }
+        ],
+        "定时任务": [
+          {
+            "名称": "TimeoutCloseJob",
+            "操作": "新增",
+            "服务": "order-job",
+            "频率": "每分钟",
+            "范围": "创建满 30 分钟的待支付订单，包含历史存量。",
+            "动作": "按创建时间和 ID 分批扫描，逐笔调用超时关单 RPC。",
+            "关联": [
+              "E03"
+            ]
+          }
+        ],
+        "数据库": [
+          {
+            "表名": "t_order",
+            "用途": "订单",
+            "操作": "修改",
+            "差异": [
+              [
+                "cancel_source",
+                "新增",
+                "—",
+                "VARCHAR(16) NULL DEFAULT NULL",
+                "记录取消来源。"
+              ]
+            ],
+            "索引": [
+              [
+                "idx_timeout_scan",
+                "新增",
+                "status, created_at, id",
+                "否",
+                "按状态和时间分页筛选超时订单。"
+              ]
+            ],
+            "DDL": "ALTER TABLE t_order\n  ADD COLUMN cancel_source VARCHAR(16) NULL DEFAULT NULL COMMENT 'USER 或 TIMEOUT',\n  ADD INDEX idx_timeout_scan (status, created_at, id);",
+            "存量数据": [
+              [
+                "历史已取消订单",
+                "保留 NULL，前端只显示「已取消」。",
+                "原表没有来源，无法可靠回填。"
+              ],
+              [
+                "历史待支付订单",
+                "按创建时间分批核实，不直接批量改状态。",
+                "避免误关已付款订单和集中释放库存。"
+              ]
+            ],
+            "关联": [
+              "E01",
+              "E02",
+              "E03"
+            ],
+            "变更后": {
+              "依据": [
+                "服务现状 · 调度与存储",
+                "service-overview.md"
+              ],
+              "待确认": "现状只列出了相关字段和列表索引。需用原表 DDL 核对字段是否齐全、可空性、默认值、索引定义及其他约束。",
+              "字段": [
+                [
+                  "id",
+                  "BIGINT",
+                  "否",
+                  "待确认",
+                  "订单 ID，主键。"
+                ],
+                [
+                  "user_id",
+                  "BIGINT",
+                  "待确认",
+                  "待确认",
+                  "用户 ID。"
+                ],
+                [
+                  "status",
+                  "TINYINT",
+                  "待确认",
+                  "待确认",
+                  "0 待支付，1 已支付，2 已取消。"
+                ],
+                [
+                  "created_at",
+                  "DATETIME",
+                  "待确认",
+                  "待确认",
+                  "订单创建时间。"
+                ],
+                [
+                  "payment_id",
+                  "VARCHAR(64)",
+                  "是",
+                  "待确认",
+                  "支付流水号。"
+                ],
+                [
+                  "cancel_source",
+                  "VARCHAR(16)",
+                  "是",
+                  "NULL",
+                  "USER 主动取消，TIMEOUT 超时关闭。历史来源未知时保留 NULL。"
+                ]
+              ],
+              "约束": "主键为 id。其他约束待核对原表定义。",
+              "索引": [
+                [
+                  "PRIMARY",
+                  "id",
+                  "是",
+                  "订单主键。"
+                ],
+                [
+                  "名称待确认",
+                  "user_id, created_at",
+                  "待确认",
+                  "按用户查询订单列表。"
+                ],
+                [
+                  "idx_timeout_scan",
+                  "status, created_at, id",
+                  "否",
+                  "按状态和时间分页筛选超时订单。"
+                ]
+              ]
+            }
+          },
+          {
+            "表名": "t_order_cancel_event",
+            "用途": "待发取消事件",
+            "操作": "新增",
+            "字段": [
+              [
+                "order_id",
+                "BIGINT",
+                "否",
+                "无",
+                "主键，每笔订单仅保留一条取消事件。"
+              ],
+              [
+                "cancel_source",
+                "VARCHAR(16)",
+                "否",
+                "无",
+                "用户或超时取消。"
+              ],
+              [
+                "cancelled_at",
+                "DATETIME(3)",
+                "否",
+                "无",
+                "取消时间，按 UTC 保存。"
+              ],
+              [
+                "sent_at",
+                "DATETIME(3)",
+                "是",
+                "NULL",
+                "收到 Kafka 确认的时间。"
+              ]
+            ],
+            "索引": [
+              [
+                "PRIMARY",
+                "新增",
+                "order_id",
+                "是",
+                "防止同一订单重复写入事件。"
+              ],
+              [
+                "idx_pending",
+                "新增",
+                "sent_at, order_id",
+                "否",
+                "扫描未投递的事件。"
+              ]
+            ],
+            "DDL": "CREATE TABLE t_order_cancel_event (\n  order_id BIGINT NOT NULL,\n  cancel_source VARCHAR(16) NOT NULL,\n  cancelled_at DATETIME(3) NOT NULL,\n  sent_at DATETIME(3) NULL DEFAULT NULL,\n  PRIMARY KEY (order_id),\n  INDEX idx_pending (sent_at, order_id)\n) ENGINE=InnoDB;",
+            "存量数据": "只为本次改造后成功取消的订单写入事件，历史已取消订单不补发。",
+            "关联": [
+              "E02",
+              "E03"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "名称": "stock-service",
+      "类型": "后端",
+      "地址": "#s05",
+      "改动": "订阅订单取消事件，复用现有库存释放能力。",
+      "依赖": [
+        "order-service"
+      ],
+      "详细设计": {
+        "关键技术决策": [
+          {
+            "名称": "沿用已有库存释放能力",
+            "操作": "复用",
+            "决策": "消费端调用 ReleaseByOrderID，仅处理仍处于预占状态的记录。保留原有 ReleaseStock RPC 供其他调用方使用。",
+            "理由": "该方法在同一事务内更新锁定状态和库存数量。重复消费不会再次增加可用库存。",
+            "复用依据": [
+              "internal/stock/reservation.go 中的 ReleaseByOrderID",
+              "service-overview.md"
+            ],
+            "关联": [
+              "E04"
+            ]
+          }
+        ],
+        "HTTP": [],
+        "RPC": [],
+        "MQ": [
+          {
+            "名称": "订单取消事件",
+            "操作": "新增",
+            "角色": "消费者",
+            "Topic": "ORDER_CANCELLED",
+            "消费组": "stock-order-cancel",
+            "消费服务": "stock-server",
+            "协议引用": "#order-cancelled",
+            "动作": "根据订单 ID 释放仍锁定的库存。",
+            "关联": [
+              "E04"
+            ]
+          }
+        ],
+        "定时任务": [],
+        "数据库": []
+      }
+    },
+    {
+      "名称": "mall-web",
+      "类型": "前端",
+      "地址": "#repo-note",
+      "改动": "订单详情区分主动取消和超时关闭。",
+      "依赖": [
+        "order-service"
+      ]
+    }
+  ],
+  "页脚": "示例中的仓库、接口及数据均为虚构。设计依据见 服务现状。",
+  "泳道名称": {
+    "mall-web": "商城前端",
+    "order-server": "订单服务",
+    "order-job": "超时任务",
+    "payment-server": "支付服务",
+    "stock-server": "库存服务",
+    "Kafka": "消息通道"
+  },
+  "入口": [
+    {
+      "名称": "查询订单详情",
+      "类型": "HTTP",
+      "服务": "order-server",
+      "标识": "GET /api/orders/detail",
+      "省略原因": "仅新增取消来源字段，查询流程不变",
+      "详见": [
+        "order-service",
+        "HTTP"
+      ]
+    },
+    {
+      "名称": "用户主动取消订单",
+      "类型": "HTTP",
+      "服务": "order-server",
+      "标识": "POST /api/orders/cancel",
+      "流程变更": [
+        "取消前向支付服务核实收款状态。未能取消时，商城会收到具体原因。",
+        "取消成功时记录来源为「用户主动取消」。",
+        "库存释放由同步调用改为消息触发，用户无需等待库存释放。"
+      ],
+      "后续入口": [
+        "E04"
+      ],
+      "步骤": [
+        [
+          "mall-web",
+          "order-server",
+          "HTTP",
+          "请求取消订单",
+          "POST /api/orders/cancel"
+        ],
+        "仅允许用户取消本人的待支付订单，否则直接拒绝。",
+        [
+          "order-server",
+          "payment-server",
+          "RPC",
+          "核实支付状态",
+          "PaymentService.QueryPayment"
+        ],
+        [
+          "payment-server",
+          "order-server",
+          "返回",
+          "返回支付状态"
+        ],
+        {
+          "分支": [
+            {
+              "条件": "已确认收款",
+              "步骤": [
+                [
+                  "order-server",
+                  "mall-web",
+                  "返回",
+                  "拒绝取消，告知已支付"
+                ]
+              ]
+            },
+            {
+              "条件": "支付中或结果未知，保留预占库存",
+              "步骤": [
+                [
+                  "order-server",
+                  "mall-web",
+                  "返回",
+                  "告知暂时无法取消"
+                ]
+              ]
+            },
+            {
+              "条件": "未支付，但订单状态已变，不发消息",
+              "步骤": [
+                [
+                  "order-server",
+                  "mall-web",
+                  "返回",
+                  "告知订单状态已变"
+                ]
+              ]
+            },
+            {
+              "条件": "未支付，且订单仍待支付",
+              "步骤": [
+                [
+                  "order-server",
+                  "order-server",
+                  "内部",
+                  "取消订单，记录为用户主动取消"
+                ],
+                {
+                  "说明": "取消成功后，返回结果与发送消息互不等待",
+                  "并行": [
+                    [
+                      "order-server",
+                      "mall-web",
+                      "返回",
+                      "返回取消成功"
+                    ],
+                    [
+                      "order-server",
+                      "Kafka",
+                      "异步发送",
+                      "订单取消事件",
+                      "ORDER_CANCELLED"
+                    ]
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "名称": "超时自动取消订单",
+      "类型": "定时任务",
+      "服务": "order-job",
+      "标识": "TimeoutCloseJob",
+      "流程变更": [
+        "每分钟分批扫描创建已满 30 分钟的待支付订单，包含上线前的历史订单。",
+        "逐笔核实支付状态。仅在确认未支付且订单仍符合条件时关单，异步通知库存服务。"
+      ],
+      "后续入口": [
+        "E04"
+      ],
+      "步骤": [
+        [
+          "order-job",
+          "order-job",
+          "定时任务",
+          "扫描超时待支付订单",
+          "TimeoutCloseJob"
+        ],
+        "无待处理订单时结束。对每笔候选订单执行以下流程，单笔处理完毕后继续扫描。",
+        [
+          "order-job",
+          "order-server",
+          "RPC",
+          "请求超时关单",
+          "OrderService.CancelTimeoutOrder"
+        ],
+        "订单未满 30 分钟或已不再待支付，直接返回跳过。其余订单继续核实支付状态。",
+        [
+          "order-server",
+          "payment-server",
+          "RPC",
+          "核实支付状态",
+          "PaymentService.QueryPayment"
+        ],
+        [
+          "payment-server",
+          "order-server",
+          "返回",
+          "返回支付状态"
+        ],
+        {
+          "分支": [
+            {
+              "条件": "已确认收款，不关单",
+              "步骤": [
+                [
+                  "order-server",
+                  "order-job",
+                  "返回",
+                  "跳过本单"
+                ]
+              ]
+            },
+            {
+              "条件": "支付中或结果未知，保留预占库存",
+              "步骤": [
+                [
+                  "order-server",
+                  "order-job",
+                  "返回",
+                  "后续轮次重新核实"
+                ]
+              ]
+            },
+            {
+              "条件": "未支付，但订单状态已变，不发消息",
+              "步骤": [
+                [
+                  "order-server",
+                  "order-job",
+                  "返回",
+                  "跳过本单"
+                ]
+              ]
+            },
+            {
+              "条件": "未支付，且订单仍待支付",
+              "步骤": [
+                [
+                  "order-server",
+                  "order-server",
+                  "内部",
+                  "取消订单，记录为超时自动关闭"
+                ],
+                {
+                  "说明": "取消成功后，返回结果与发送消息互不等待",
+                  "并行": [
+                    [
+                      "order-server",
+                      "order-job",
+                      "返回",
+                      "返回已取消"
+                    ],
+                    [
+                      "order-server",
+                      "Kafka",
+                      "异步发送",
+                      "订单取消事件",
+                      "ORDER_CANCELLED"
+                    ]
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "名称": "订单取消后释放库存",
+      "类型": "MQ 消费者",
+      "标识": "ORDER_CANCELLED",
+      "服务": "stock-server",
+      "流程变更": [
+        "库存服务改为消费订单取消事件，主动取消与超时取消共用同一处理流程。",
+        "重复收到取消消息时，已释放的明细不再增加可用库存。"
+      ],
+      "步骤": [
+        [
+          "Kafka",
+          "stock-server",
+          "异步消费",
+          "订单取消事件",
+          "ORDER_CANCELLED"
+        ],
+        {
+          "分支": [
+            {
+              "条件": "订单仍有预占库存",
+              "步骤": [
+                [
+                  "stock-server",
+                  "stock-server",
+                  "内部",
+                  "仅释放仍被预占的明细，恢复可用库存"
+                ]
+              ]
+            },
+            {
+              "条件": "没有仍被预占的明细",
+              "步骤": [
+                [
+                  "stock-server",
+                  "stock-server",
+                  "内部",
+                  "结束处理，库存数量不变"
+                ]
+              ]
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "名称": "支付成功处理",
+      "类型": "MQ 消费者",
+      "服务": "order-server",
+      "标识": "PAYMENT_SUCCEEDED",
+      "流程变更": [
+        "订单已取消后才确认收款时，由人工核对改为自动发起全额原路退款。",
+        "退款不恢复订单，也不扣减库存。同一笔收款最多退款一次。"
+      ],
+      "步骤": [
+        [
+          "Kafka",
+          "order-server",
+          "异步消费",
+          "支付成功事件",
+          "PAYMENT_SUCCEEDED"
+        ],
+        "按最终生效的订单状态处理。若确认支付时取消已经生效，转入已取消分支。",
+        {
+          "分支": [
+            {
+              "条件": "订单由待支付转为已支付",
+              "步骤": [
+                [
+                  "order-server",
+                  "stock-server",
+                  "RPC",
+                  "预占转为实际扣减",
+                  "StockService.ConfirmStock"
+                ]
+              ]
+            },
+            {
+              "条件": "订单已支付，同一笔支付已处理",
+              "步骤": [
+                [
+                  "order-server",
+                  "order-server",
+                  "内部",
+                  "结束处理，不重复扣减库存"
+                ]
+              ]
+            },
+            {
+              "条件": "订单已取消，保持已取消且不扣减库存",
+              "步骤": [
+                [
+                  "order-server",
+                  "payment-server",
+                  "RPC",
+                  "按实收金额全额原路退款",
+                  "PaymentService.Refund"
+                ],
+                [
+                  "payment-server",
+                  "order-server",
+                  "返回",
+                  "返回受理结果或原退款单"
+                ],
+                "同一笔收款重试沿用原退款单。退款受理后结束消费，未确认受理时保留消息重试。"
+              ]
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
+</script>
+<!-- 固定展示层：不在此处填业务内容。 -->
+<style>
+:root{--ink:#0F172A;--muted:#475569;--rule:#CBD5E1;--paper:#FFFFFF;--wash:#F8FAFC;--accent:#1D4ED8;--tint:#EFF6FF;--add:#15803D;--added:#DCFCE7;--edit:#B45309;--edited:#FDE68A;--old:#64748B;--kept:#F1F5F9;--del:#B91C1C;--removed:#FEE2E2;--rail:284px}
+*{box-sizing:border-box}html{scroll-padding-top:26px}body{margin:0;color:var(--ink);background:var(--paper);font:15px/1.8 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif}a{color:var(--accent);text-decoration:none}a:hover{text-decoration:underline;text-underline-offset:4px}button{color:inherit;font:inherit}button{background:none;border:0;padding:0;cursor:pointer}button:hover{color:var(--accent)}:focus-visible{outline:2px solid var(--accent);outline-offset:3px}svg.icon{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;flex:none;vertical-align:-4px}
+.btn{display:inline-flex;align-items:center;justify-content:center;color:var(--muted);font-size:13px;line-height:1.5;padding:4px}
+.btn:hover{color:var(--accent)}
+#railBtn{display:none}
+aside{position:fixed;inset:0 auto 0 0;width:var(--rail);background:#FAFAFB;border-right:1px solid #E6E8EB;z-index:4}
+nav{height:100%;padding:27px 17px 36px 23px;overflow:auto;scrollbar-width:thin;overscroll-behavior:contain}
+nav .level1,nav .level2,nav .level3{display:flex;align-items:flex-start}
+nav a{flex:1;display:flex;align-items:baseline;gap:9px;padding:6px 0;font-size:14px;color:var(--muted);line-height:1.5;min-width:0;overflow-wrap:anywhere}
+nav a span:first-child{font-variant-numeric:tabular-nums;flex:none}
+nav a:hover,nav a[aria-current]{color:var(--accent);text-decoration:none}
+nav .level1:not(:first-child){margin-top:13px}
+nav .level1 a{font-size:15px;font-weight:600}
+nav .level1 a:not([aria-current]):not(:hover){color:var(--ink)}
+nav .level2{padding-left:14px}
+nav .level3{padding-left:28px}
+nav .level3 a{font-size:13px;padding:5px 0}
+nav button{flex:none;width:25px;height:32px;display:grid;place-items:center;color:#75808E}
+nav button:before{content:'';width:6px;height:6px;border-bottom:1.4px solid;border-right:1.4px solid;transform:rotate(-45deg)}
+nav button[aria-expanded=true]:before{transform:rotate(45deg)}
+nav :focus-visible{outline:none;text-decoration:underline;text-underline-offset:4px}
+nav button:focus-visible{outline:1px dashed currentColor;outline-offset:-4px}
+main{margin-left:var(--rail);padding:35px clamp(28px,4.6vw,82px) 80px}
+article,.plan-guide{max-width:1000px;margin:auto}
+.plan-guide{border:0}
+.plan-guide summary{padding:0;width:fit-content}
+.plan-guide>div{padding:0 0 20px;border-bottom:1px solid var(--rule);margin-bottom:20px}
+.plan-guide h2{font-size:19px;margin:20px 0 8px;padding:0;border:0}
+.plan-guide h3{font-size:16px;margin:16px 0 6px}
+.eyebrow{display:flex;align-items:center;gap:12px;font-size:13px;color:var(--muted)}.badge,.tag{font-size:12px;font-weight:600;display:inline-block;border-radius:5px;line-height:22px;padding:0 8px;color:var(--accent);background:var(--tint)}.tag{background:var(--kept);color:var(--ink);margin-left:7px}.new{background:var(--added)}.change{background:var(--edited)}.removed{background:var(--removed)}
+h1,h2,h3,h4,p{margin:0}h1{font-size:clamp(26px,3.1vw,37px);line-height:1.35;letter-spacing:-.03em;margin:10px 0 13px}h2{font-size:23px;margin:36px 0 15px;border-top:1px solid var(--rule);padding-top:26px;display:flex;gap:13px;align-items:center;line-height:1.5}h2{overflow-wrap:anywhere}h2 span{font-size:20px;font-variant-numeric:tabular-nums;color:var(--muted)}h3{font-size:19px;margin:26px 0 12px;line-height:1.5}h4{font-size:17px;margin:27px 0 12px;line-height:1.5}h3>span:first-child,h4>span:first-child{font-size:.92em;margin-right:10px;color:var(--muted);font-variant-numeric:tabular-nums}.sources{display:flex;gap:18px;align-items:center;font-size:14px;flex-wrap:wrap}.sources a{display:inline-flex;align-items:center;gap:6px}.sources svg.icon{width:16px}p{margin:9px 0}ul{padding:0 0 0 22px;margin:8px 0}li{margin:5px 0;padding-left:4px}li::marker{color:var(--accent)}.note{font-size:14px;color:var(--muted);padding-left:14px;border-left:3px solid var(--rule)}.tbl{border:1px solid var(--rule);border-radius:9px;overflow:auto;margin:12px 0 17px}table{border-collapse:collapse;width:100%;font-size:14px;text-align:left;line-height:1.7}td,th{padding:11px 15px;vertical-align:top;border-bottom:1px solid var(--rule)}th{font-weight:600;background:var(--wash);white-space:nowrap;color:var(--muted)}td:first-child{white-space:nowrap}tr:last-child td{border-bottom:none}code,pre{font:13px/1.75 ui-monospace,SFMono-Regular,Consolas,monospace}code{background:var(--kept);padding:2px 5px;border-radius:4px;overflow-wrap:anywhere}pre{white-space:pre-wrap;overflow-wrap:anywhere;margin:10px 0;padding:14px 18px;background:var(--wash);border:1px solid var(--rule);border-radius:8px}details{margin:12px 0;border:1px solid var(--rule);border-radius:8px}summary{cursor:pointer;color:var(--accent);font-size:14px;font-weight:550;padding:10px 15px}details pre{border:0;border-radius:0;margin:0}
+figure{border:1px solid var(--rule);border-radius:10px;margin:15px 0 25px;background:var(--paper);overflow:hidden}figcaption{display:grid;grid-template-columns:1fr auto 1fr;align-items:center;padding:12px 14px 3px;gap:5px}figcaption b{grid-column:2;text-align:center}figcaption button{justify-self:end;padding:6px 8px!important}.diagram{overflow:auto}.diagram>svg{display:block;width:100%;height:auto;min-width:730px}.diagram>svg.dep{min-width:480px}.figuretools{display:flex;justify-self:end;gap:8px}
+dialog{border:1px solid var(--rule);border-radius:12px;color:var(--ink);padding:15px;width:min(94vw,1400px);max-width:98vw;max-height:94vh}dialog::backdrop{background:rgb(15 23 42 / 50%)}dialog figure{margin:12px 0 0}dialog .diagram{max-height:calc(93vh - 164px);overflow:auto}dialog .diagram svg{min-width:1120px}dialog figcaption .figuretools{display:none}.tools{display:flex;gap:12px;justify-content:flex-end;align-items:center}.tools strong{margin-right:auto}footer{border-top:1px solid var(--rule);margin-top:46px;padding-top:14px;color:var(--muted);font-size:13px}
+@media(max-width:920px){
+ html{scroll-padding-top:69px}
+ main{margin:0;padding:66px 19px 75px}
+ aside{display:none;width:min(85vw,310px);top:46px}body.menu aside{display:block}
+ #railBtn{position:fixed;top:0;left:0;width:100%;height:46px;padding:0 19px;display:flex;align-items:center;gap:8px;font-size:14px;background:white;border-bottom:1px solid #E6E8EB;z-index:5}
+ body.menu #shade{position:fixed;inset:0;background:rgb(15 23 42 / 25%);z-index:3}
+ body.menu{overflow:hidden}
+ nav{padding-top:12px}
+}
+@media(max-width:560px){figcaption .btn span{display:none}h2{font-size:21px;margin-top:25px;padding-top:22px}h3{font-size:18px}.sources{gap:12px}td,th{padding:9px 10px}table{min-width:490px}.tbl:has(th:nth-child(3):last-child) table{min-width:0}.tbl:has(th:nth-child(3):last-child) td{white-space:normal;overflow-wrap:anywhere}.tbl:has(th:nth-child(3):last-child) td:nth-child(2){min-width:54px}.tbl:has(th:nth-child(3):last-child) td:first-child{width:31%}.tbl:has(th:nth-child(4))::before,.diagram::before{content:"左右滑动查看完整内容";display:block;padding:6px 10px;text-align:center;background:var(--wash);font-size:12px;color:var(--muted);position:sticky;left:0}figcaption{display:flex;justify-content:space-between}figcaption b{text-align:left;font-size:14px}.figuretools{gap:4px}.diagram svg{min-width:760px}.tools strong{font-size:13px}}
+@media print{@page{size:A4;margin:12mm}#railBtn,aside,.figuretools,dialog,footer,#shade{display:none!important}main{margin:0;padding:0}body,table{font-size:10pt}h1{font-size:21pt}h2,h3,h4{break-after:avoid}figure,tr,pre{break-inside:avoid}.diagram>svg,.diagram>svg.dep,table{min-width:0}*{print-color-adjust:exact;-webkit-print-color-adjust:exact}.tbl,.diagram{overflow:visible}a{color:inherit}details{break-inside:avoid}}
+td{white-space:pre-line} .field{font-size:14px;font-weight:600}
+.change-item{padding:5px 0 2px;min-width:0}
+.change-item+.change-item{border-top:1px solid var(--rule);margin-top:8px;padding-top:23px}
+.change-item h4{display:flex;align-items:baseline;gap:8px;flex-wrap:wrap;font-size:16px;margin:0 0 7px;line-height:1.6;overflow-wrap:anywhere}
+.change-item h4>span:first-child{margin:0}.change-item h4 .tag,.change-item td .tag{margin:0;white-space:nowrap}
+.verb{display:inline-block;font:600 12px/22px ui-monospace,monospace;letter-spacing:.04em;padding:0 7px;border-radius:5px;color:var(--accent);background:var(--tint)}
+.change-item h4 a{font:500 13px ui-monospace,monospace}
+.route{display:block;width:fit-content;margin:8px 0 10px;font-size:14px;padding:2px 8px}
+.change-item p{font-size:14px;margin:5px 0;color:var(--muted)}
+.change-item .tbl{margin-top:10px}
+.change-item td{overflow-wrap:anywhere}
+.change-item td:first-child{white-space:normal;min-width:6em}
+.change-item .diff td:nth-child(2){white-space:nowrap}
+.diff table{table-layout:fixed;min-width:680px}
+.diff th:nth-child(1){width:19%}
+.diff th:nth-child(2){width:11%}
+.diff th:nth-child(3){width:14%}
+.diff th:nth-child(4){width:19%}
+.change-item .diff td:nth-child(4){min-width:8em}
+@media(max-width:560px){.change-item .diff table{min-width:630px}.change-item h4{font-size:15px;gap:7px}}
+@media print{.change-item h4,.route{break-after:avoid}.change-item+.change-item{padding-top:14px}}
+figure{scroll-margin-top:12px}
+@media print{.diagram>svg{min-width:0!important}.diagram::before,.tbl::before{display:none}}
+.entries table{min-width:690px}.entries td{vertical-align:middle}.entries td:first-child{font:600 14px ui-monospace,monospace}
+.entries td:nth-child(2),.entries td:nth-child(4){white-space:nowrap}
+.entries td:nth-child(3){width:32%}.entries td:last-child{width:26%}
+.entry-name{font-weight:550}.entry-name code{display:block;width:fit-content;font-weight:400;color:var(--muted);background:none;padding:0;margin-top:3px;font-size:12px}
+.flow{margin:22px 0 30px}.flow figcaption{display:flex;justify-content:space-between;padding:17px 22px 14px;gap:10px}
+.flow h4{font-size:18px;margin:0;scroll-margin-top:24px;overflow-wrap:anywhere}
+.flow h4 small{color:var(--muted);font-size:13px;font-weight:400;white-space:nowrap}
+.flow h4>span:first-child{margin-right:6px}
+.eyebrow .badge{background:none;font-size:13px;font-weight:500;color:var(--muted);padding:0}
+.flow-summary{margin:0 22px;padding:12px 17px;background:var(--wash);border-radius:7px;font-size:14px}
+.flow-summary ul{margin:3px 0 0;padding-left:18px;color:#334155}.flow-summary li{margin:0;padding-left:1px}.flow-summary li::marker{color:var(--muted)}
+.next-entry{display:flex;align-items:center;gap:8px 18px;flex-wrap:wrap;border-top:1px solid var(--rule);padding:10px 22px;font-size:14px;color:var(--muted)}
+.flow .figuretools{flex:none}.figuretools .btn{color:#64748B}.figuretools .btn:hover{color:var(--ink)}.flow .diagram{overscroll-behavior-x:contain}
+@media(max-width:620px){.flow figcaption{padding:12px}.flow h4{font-size:15px}.flow-summary{margin:0 12px;padding:9px 12px;font-size:13px}.flow .figuretools{gap:1px}.flow .diagram:before{content:"左右滑动查看完整时序图";position:sticky;left:0;display:block;text-align:center;padding-top:8px;color:var(--muted);font-size:12px}}
+@media print{.flow .diagram:before{display:none}.entries table{min-width:0}.entries td{padding:6px}.flow .diagram svg{max-height:210mm}.flow figcaption{padding:9px 14px}.flow-summary{font-size:12px;line-height:1.6}.flow{margin:10px 0}}
+.change-item details{border:0;border-radius:0;margin:8px 0}
+.change-item summary{padding:3px 0;width:fit-content;max-width:100%;font-size:14px;font-weight:500}
+.change-item summary::marker{font-size:.85em}
+.detail-body{padding:2px 0 9px}
+.detail-body p.field{color:var(--ink);margin:12px 0 6px;font-weight:600}
+.detail-body p.pending{color:var(--edit);margin:6px 0 9px}
+.detail-body p.source{font-size:13px;color:var(--muted)}
+.detail-body .tbl{border-radius:0;margin:6px 0 10px}
+.detail-body pre{padding:11px 15px;margin:4px 0 8px;background:var(--wash);border:0;border-radius:0}
+.detail-body td:first-child{white-space:normal;overflow-wrap:anywhere}
+@media(max-width:680px){.snapshot table{min-width:560px}}
+</style>
+</head>
+<body>
+<button id="railBtn" aria-expanded="false" aria-controls="toc"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24"><path d="M3 5h18 M3 12h18 M3 19h18"/></svg>目录</button>
+<div id="shade"></div><aside><nav id="toc" aria-label="文档目录"></nav></aside>
+<template id="figure-tools"><div class="figuretools"><button class="btn" data-zoom title="放大查看" aria-label="放大全图"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24"><path d="M4 9V4h5 M15 4h5v5 M4 15v5h5 M15 20h5v-5"/></svg></button><button class="btn" data-export title="保存 SVG" aria-label="保存 SVG"><svg aria-hidden="true" class="icon" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5"/></svg></button></div></template>
+<main><article id="plan"></article></main>
+<noscript>请启用 JavaScript，以便在本地显示技术方案和图表。</noscript>
+<script>
+/* 固定组件。颜色来自 CSS 变量；业务内容统一按纯文本插入。 */
+(()=>{
+'use strict';
+const box=document.querySelector('#plan');
+let parent=box;
+const e=(tag,cls='',value='')=>{
+  const n=document.createElement(tag);
+  if(cls)n.className=cls;
+  n.textContent=value??'';
+  return n;
+};
+function put(tag,value,cls=''){
+  const n=e(tag,cls,value);parent.append(n);return n;
+}
+function ref(label,url){
+  if(!url || !['http:','https:','file:'].includes(new URL(url,location.href).protocol) ||
+     (/^file:/i.test(url)&&location.protocol!=='file:'))return e('span','',label);
+  const a=e('a','',label);a.href=url;return a;
+}
+function heading(num,name){
+  const h=e('h'+(num.split('.').length+1));
+  h.dataset.num=num;h.dataset.label=name;
+  h.id='s'+num.replaceAll('.','-');h.append(e('span','',num),' '+name);
+  return h;
+}
+function head(num,name){parent.append(heading(num,name))}
+function note(msg){put('p',msg||'〈说明本节省略的原因〉','note')}
+function tag(status){
+  const cls=({新增:'new',修改:'change',删除:'removed',待确认:'change'})[status]||'';
+  return e('span','tag '+cls,status);
+}
+function sub(title,item={},method=''){
+  const h=heading(parent.dataset.num,title);
+  h.dataset.label=item.名称||item.表名||title;
+  parent.append(h);
+  if(method)h.append(e('span','verb',method));
+  if(item.锚点)parent.id=item.锚点;
+  if(item.操作)h.append(tag(item.操作));
+  for(const id of item.关联||[])h.append(ref(id,'#'+id));
+}
+function list(items,rich=false){
+  const ul=put('ul');
+  for(const value of items){
+    const li=e('li');
+    if(rich)li.append(e('strong','',value[0]),'　'+value[1]);else li.textContent=value;
+    ul.append(li);
+  }
+}
+function table(headers,rows){
+  if(!rows?.length)return;
+  const wrap=put('div','','tbl'),t=e('table'),h=t.createTHead().insertRow(),b=t.createTBody();
+  wrap.append(t);
+  headers.split('|').forEach(x=>h.append(e('th','',x)));
+  for(const row of rows){
+    const r=b.insertRow();
+    for(const item of row){
+      const td=r.insertCell();
+      if(item instanceof Node)td.append(item);
+      else td.textContent=item??'—';
+    }
+  }
+}
+function props(o,keys){
+  const a=keys.filter(k=>o[k]).map(k=>[k,o[k]]);
+  if(a.length)table('属性|内容',a);
+}
+function delta(rows,prefix=''){
+  if(!rows?.length)return;
+  table(prefix+'字段|操作|变更前|变更后|说明',rows.map(([f,k,...v])=>[e('code','',f),tag(k),...v]));
+  parent.lastElementChild.classList.add('diff');
+}
+// 只折叠补充材料。沿用正文的表格和代码渲染，避免另一套展示规则。
+function disclosure(title,render,kind=''){
+  const outer=parent,d=put('details','',kind);
+  d.append(e('summary','',title));
+  parent=e('div','detail-body');d.append(parent);
+  try{render()}finally{parent=outer}
+}
+function fields(a,title=''){
+  if(!a)return;
+  if(typeof a==='string'){put('p',a);return}
+  if(title&&(a.类型名||a.字段?.length||!a.差异?.length))put('p',title+(a.类型名?' · '+a.类型名:''),'field');
+  if(a.说明)put('p',a.说明);
+  table('字段|类型|必填|说明',a.字段);delta(a.差异,title);
+  if(a.JSON!=null){
+    const show=()=>put('pre',JSON.stringify(a.JSON,null,2));
+    if(parent.classList.contains('detail-body'))show();
+    else disclosure('查看'+title+' JSON 示例',show);
+  }
+}
+function finalState(item,name,check,render){
+  const after=item.变更后||{},src=after.依据;
+  const pending=after.待确认||(!src?.[0]?'缺少可核查的现状依据。':check(after));
+  const title='查看变更后'+(pending?name+'（待确认）':'完整'+name);
+  disclosure(title,()=>{
+    if(pending)put('p','待确认 · '+pending,'pending');
+    render(after);
+    if(src?.[0])put('p','现状依据 · ','source').append(ref(src[0],src[1]));
+  },'snapshot');
+}
+function checkRows(rows,diffs,kind){
+  if(!Array.isArray(rows))return '缺少变更后的'+kind+'清单。';
+  const names=new Set(rows.map(r=>r[0]));
+  for(const [field,op] of diffs||[]){
+    if(names.has(field)===(op==='删除'))return kind+'「'+field+'」与增量不一致，请核对。';
+  }
+}
+function api(a){
+  const http=/^([A-Z]+)\s+(\/.*)$/i.exec(a.标识||'');
+  sub([a.名称,a.服务].filter(Boolean).join(' · '),a,http?http[1].toUpperCase():'');
+  if(http)put('code',http[2],'route');
+  else if(a.标识)put('pre',a.标识);
+  if(a.说明)put('p',a.说明);
+  if(a.操作==='删除'||a.操作==='复用')return;
+  fields(a.请求,'请求');fields(a.响应,'响应');
+  if(a.操作==='修改'){
+    finalState(a,'接口协议',s=>checkRows(s.请求?.字段,a.请求?.差异,'请求字段')||
+      checkRows(s.响应?.字段,a.响应?.差异,'响应字段'),s=>{
+        fields(s.请求,'请求');fields(s.响应,'响应');
+      });
+  }
+}
+function mq(a){
+  sub(a.名称+' · '+a.角色,a);
+  props(a,['Topic','Tag','生产服务','消费服务','发送时机','消费组','动作','说明']);
+  if(a.协议引用)put('p').append(ref('查看消息协议',a.协议引用));
+  if(a.操作==='删除'||a.操作==='复用')return;
+  if(a.字段?.length||a.差异?.length||a.JSON!=null)fields({...a,说明:''});
+  if(a.操作==='修改'&&(a.差异?.length||a.变更后)){
+    finalState(a,'消息协议',s=>checkRows(s.字段,a.差异,'消息字段'),s=>fields(s));
+  }
+}
+function job(a){
+  sub(a.名称,a);props(a,['服务','频率','范围','动作']);
+}
+function database(a){
+  sub(a.表名+' · '+a.用途,a);
+  if(a.说明)put('p',a.说明);
+  if(a.操作==='复用')return;
+  const columns='字段|类型|可空|默认值|说明';
+  if(a.操作!=='删除'){
+    table(columns,a.字段);delta(a.差异);
+    if(a.约束)put('p',a.约束);
+    table('索引名称|操作|有序字段|唯一|用途',a.索引);
+  }
+  if(a.DDL)disclosure(a.操作==='新增'?'查看完整建表 DDL':'查看本次变更 DDL',()=>put('pre',a.DDL),'ddl');
+  if(a.操作==='修改'){
+    finalState(a,'表结构',s=>checkRows(s.字段,a.差异,'字段')||
+      checkRows(s.索引,a.索引,'索引')||(!s.约束&&'缺少主键及约束说明。'),s=>{
+        if(s.字段?.length){put('p','字段','field');table(columns,s.字段)}
+        if(s.约束){put('p','主键及约束','field');put('p',s.约束)}
+        if(s.索引?.length){
+          put('p','索引','field');table('索引名称|有序字段|唯一|用途',s.索引);
+        }else if(Array.isArray(s.索引))put('p','无索引。');
+      });
+  }
+  if(typeof a.存量数据==='string')note(a.存量数据);
+  else table('存量数据范围|处理策略|原因',a.存量数据);
+}
+function decision(a){
+  sub(a.名称,a);
+  const data={...a};
+  if(Array.isArray(a.复用依据))data.复用依据=ref(...a.复用依据);
+  props(data,['模块','现有能力','决策','理由','复用依据','待确认']);
+}
+const parts=[
+  ['关键技术决策','关键技术决策',decision],['HTTP','HTTP 接口变更',api],['RPC','RPC 接口变更',api],
+  ['MQ','MQ 消息变更',mq],['定时任务','定时任务变更',job],['数据库','数据库变更',database]
+];
+// 目录、正文和跨章节引用共用同一份编号，避免空类别造成跳号或链接错位。
+function detailOutline(repos){
+  const outline=[];
+  for(const r of repos){
+    if(r.类型!=='后端')continue;
+    const id=String(outline.length+4),sections=[];
+    for(const [key,name,view] of parts){
+      const items=r.详细设计?.[key];
+      if(!Array.isArray(items)||!items.length)continue;
+      sections.push({id:id+'.'+(sections.length+1),key,name,view,items});
+    }
+    if(sections.length)outline.push({id,name:r.名称,sections});
+  }
+  return outline;
+}
+function repo(r){
+  head(r.id.padStart(2,'0'),r.name+' 详细设计');
+  for(const {id,name,view,items} of r.sections){
+    head(id,name);
+    items.forEach((item,index)=>{
+      const group=e('section','change-item');
+      group.dataset.num=id+'.'+(index+1);
+      box.append(group);parent=group;
+      try{view(item)}finally{parent=box}
+    });
+  }
+}
+/* 通用 SVG 及图例。SVG 中写入解析后的色值，导出时不依赖页面样式。 */
+const css=getComputedStyle(document.documentElement);
+const color=v=>css.getPropertyValue('--'+v).trim();
+const ink=color('ink'),fg=color('muted'),line=color('rule'),paper=color('paper');
+const ctx=document.createElement('canvas').getContext('2d');
+function width(v,size=16){
+  ctx.font='550 '+size+'px -apple-system,"PingFang SC",sans-serif';
+  return Math.ceil(ctx.measureText(v).width);
+}
+function chart(id,title,mode,w,number){
+  const fig=put('figure');fig.id=id;
+  const cap=e('figcaption');
+  if(mode==='seq'){
+    fig.className='flow';
+    const h=heading(number,title);
+    h.append(e('small','',' ['+id+']'));cap.append(h);
+  }else cap.append(e('b','',title));
+  cap.append(document.querySelector('#figure-tools').content.cloneNode(true));fig.append(cap);
+  const wrap=e('div','diagram'),svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+  svg.setAttribute('class',mode);svg.setAttribute('aria-label',title);svg.setAttribute('role','img');
+  svg.setAttribute('font-family','-apple-system,PingFang SC,Microsoft YaHei,sans-serif');
+  svg.style.minWidth=(mode==='dep'?Math.max(440,Math.round(w*.59)):Math.round(w*.82))+'px';
+  wrap.append(svg);fig.append(wrap);
+  function shape(type,attrs,text='',parent=svg){
+    const n=document.createElementNS(svg.namespaceURI,type);
+    for(const [key,value] of Object.entries(attrs))n.setAttribute(key,value);
+    n.textContent=text;parent.append(n);return n;
+  }
+  const defs=shape('defs',{}),markers=new Map();
+  function path(d,stroke=fg,arrow='solid',dash=false,weight=2){
+    const a={d,stroke,'stroke-width':weight,fill:'none','stroke-linejoin':'round'};
+    if(dash)a['stroke-dasharray']='6 5';
+    if(arrow){
+      const key=stroke+arrow;
+      if(!markers.has(key)){
+        const name=id+'-arrow-'+markers.size;
+        const marker=shape('marker',{id:name,orient:'auto',viewBox:'0 0 12 12',refX:10,refY:6,markerWidth:14,markerHeight:14,markerUnits:'userSpaceOnUse'},'',defs);
+        shape('path',{d:'M1 1 L10 6 L1 11'+(arrow==='solid'?'Z':''),stroke,fill:arrow==='solid'?stroke:'none','stroke-width':1.6},'',marker);
+        markers.set(key,name);
+      }
+      a['marker-end']='url(#'+markers.get(key)+')';
+    }
+    shape('path',a);
+  }
+  function rect(x,y,width,height,fill=paper,stroke='none',rx=6){
+    shape('rect',{x,y,width,height,fill,stroke,rx,'stroke-width':1.6});
+  }
+  function text(x,y,t,size=16,weight=500,align='middle'){
+    return shape('text',{x,y,fill:ink,'font-size':size,'font-weight':weight,'text-anchor':align},t);
+  }
+  function end(h,canvasWidth=w){svg.setAttribute('viewBox',[0,0,canvasWidth,h].join(' '))}
+  return {fig,shape,rect,path,text,end};
+}
+function dependency(repos){
+  const byName=new Map(repos.map(r=>[r.名称,r])),depth=new Map(),busy=new Set();
+  if(byName.size!==repos.length)throw Error('仓库名称重复');
+  function rank(name){
+    if(depth.has(name))return depth.get(name);
+    if(!byName.has(name))throw Error('开发依赖未列入仓库清单：'+name);
+    if(busy.has(name))throw Error('仓库出现循环依赖：'+name);
+    busy.add(name);
+    const i=Math.max(-1,...(byName.get(name).依赖||[]).map(rank))+1;
+    busy.delete(name);depth.set(name,i);return i;
+  }
+  const cols=[];
+  repos.forEach(r=>(cols[rank(r.名称)]??=[]).push(r.名称));
+  const bw=Math.max(196,...repos.map(r=>width(r.名称,18)+52)),gap=108;
+  const W=Math.max(850,(bw+gap)*cols.length-gap+70),H=Math.max(...cols.map(c=>c.length))*92+22;
+  const xy=new Map(),edges=[];
+  for(const r of repos)for(const up of r.依赖||[])edges.push([up,r.名称]);
+  const pad=edges.filter(([a,b])=>rank(b)>rank(a)+1).length*15;
+  cols.forEach((c,i)=>c.forEach((v,j)=>xy.set(v,[W/2+(i-(cols.length-1)/2)*(bw+gap),pad+H/2+(j-(c.length-1)/2)*92])));
+  const g=chart('dep','仓库开发顺序','dep',W);
+  let row=10;
+  for(const [a,b] of edges){
+    const [x,y]=xy.get(a),[z,t]=xy.get(b),x0=x+bw/2,x1=z-bw/2-3;
+    let d='M'+x0+' '+y;
+    if(rank(b)>rank(a)+1){d+='H'+(x0+28)+'V'+row+'H'+(x1-28);row+=15}
+    else d+='H'+(x+z)/2;
+    g.path(d+'V'+t+'H'+x1);
+  }
+  for(const [s,[x,y]] of xy){g.rect(x-bw/2,y-27,bw,54,color('tint'),color('accent'));g.text(x,y+6,s,18,600)}
+  g.end(H+pad);
+}
+/* 入口数据只描述业务语义，编号、泳道、换行和箭头由模板统一绘制。 */
+const eid=i=>'E'+String(i+1).padStart(2,'0');
+function wrap(value,limit,size=15){
+  const out=[];
+  for(const line of String(value||'').split('\n')){
+    let s='';
+    for(const ch of line){
+      if(s&&width(s+ch,size)>limit){out.push(s);s=''}
+      s+=ch;
+    }
+    if(s)out.push(s);
+  }
+  return out;
+}
+function entryList(data,outline){
+  const entries=data.入口;
+  if(!Array.isArray(entries))throw Error('请按模板填写入口数组');
+  if(!entries.length){
+    if(!data.无入口原因)throw Error('请说明本次没有最外层入口的原因');
+    note(data.无入口原因);return;
+  }
+  const ids=new Set(entries.map((_,i)=>eid(i)));
+  const check=id=>{if(!ids.has(id))throw Error('入口编号不存在：'+id)};
+  for(const repo of data.仓库)for(const items of Object.values(repo.详细设计||{})){
+    if(Array.isArray(items))for(const item of items)(item.关联||[]).forEach(check);
+  }
+  head('3.2.1','入口清单');
+  const rows=entries.map((c,i)=>{
+    const id=eid(i);
+    if(!c.名称||!c.服务||!c.标识||!['HTTP','RPC','MQ 消费者','定时任务'].includes(c.类型))throw Error(id+' 请核对名称、类型、标识和所属服务');
+    const name=e('div','entry-name',c.名称);name.append(e('code','',c.标识));
+    const state=e('div');
+    if(c.省略原因){
+      if(c.步骤?.length||!Array.isArray(c.详见)||c.详见.length!==2)throw Error(id+' 省略时只填原因和对应协议章节，不填步骤');
+      const [repoName,key]=c.详见;
+      const target=outline.find(r=>r.name===repoName)?.sections.find(s=>s.key===key);
+      if(!target)throw Error(id+' 引用的详细设计为空或不存在：'+repoName+' / '+key);
+      const matches=target.items.flatMap((item,j)=>item.关联?.includes(id)?[j+1]:[]);
+      const dest=matches.length===1?target.id+'.'+matches[0]:target.id;
+      state.append('省略，'+c.省略原因+'。',ref('见 '+dest,'#s'+dest.replaceAll('.','-')));
+    }else{
+      if(!Array.isArray(c.流程变更)||!c.流程变更.length||!Array.isArray(c.步骤)||!c.步骤.length)throw Error(id+' 缺少流程变更或步骤');
+      state.append(ref('查看时序图 ↓','#'+id));
+    }
+    (c.后续入口||[]).forEach(check);
+    return [id,c.类型,name,c.服务,state];
+  });
+  table('编号|入口类型|业务名称与标识|所属服务|时序图',rows);
+  const index=parent.lastElementChild;index.classList.add('entries');
+  index.querySelectorAll('tbody tr').forEach((tr,i)=>{
+    if(entries[i].省略原因)tr.id=eid(i);
+  });
+  let seqNo=1;
+  entries.forEach((c,i)=>{
+    if(!c.省略原因)seq(c,eid(i),data.泳道名称||{},entries,'3.2.'+(++seqNo));
+  });
+}
+function seq(c,id,labels,entries,number){
+  const lanes=new Set();
+  function inspect(rows){
+    if(!Array.isArray(rows)||!rows.length)throw Error(id+' 步骤不能为空');
+    for(const r of rows){
+      if(typeof r==='string'&&r.trim())continue;
+      if(Array.isArray(r)){
+        const [a,b,k,act,api]=r;
+        if(!a||!b||!act||r.length>5||!['HTTP','RPC','定时任务','异步发送','异步消费','内部','返回'].includes(k))throw Error(id+' 交互格式有误：'+r);
+        if(!['内部','返回'].includes(k)&&!api)throw Error(id+' 缺少技术标识：'+act);
+        if((k==='内部'||k==='定时任务')&&a!==b)throw Error(id+' 内部动作和定时触发请使用同一泳道');
+        lanes.add(a);lanes.add(b);
+      }else if(r?.分支?.length){
+        for(const b of r.分支){if(!b.条件)throw Error(id+' 缺少分支条件');inspect(b.步骤)}
+      }else if(r?.并行?.length)inspect(r.并行);
+      else throw Error(id+' 无法识别的流程步骤');
+    }
+  }
+  inspect(c.步骤);
+  if(!lanes.has(c.服务))throw Error(id+' 步骤中缺少所属服务 '+c.服务);
+  const names=[...lanes],n=names.length;
+  const W=Math.max(990,n*Math.max(228,...names.map(v=>Math.max(width(v,14),width(labels[v]||'',16))+48)));
+  const pitch=W/n,X=v=>pitch*(names.indexOf(v)+.5);
+  const g=chart(id,c.名称,'seq',W,number),fig=g.fig;
+  const summary=e('div','flow-summary');
+  summary.append(e('strong','','本次流程变更'));
+  const ul=e('ul');for(const change of c.流程变更)ul.append(e('li','',change));summary.append(ul);
+  fig.querySelector('.diagram').before(summary);
+  if(c.后续入口?.length){
+    const next=e('div','next-entry','后续入口');
+    c.后续入口.forEach(key=>next.append(ref(key+'　'+entries[Number(key.slice(1))-1].名称,'#'+key)));
+    fig.append(next);
+  }
+  const soft=color('kept'),muted=fg;
+  const label=(x,y,s,size=15,w=500,a='middle',fill=ink,bg=paper)=>{
+    const t=g.text(x,y,s,size,w,a);
+    t.setAttribute('fill',fill);
+    if(bg){t.setAttribute('paint-order','stroke');t.setAttribute('stroke',bg);t.setAttribute('stroke-width','5');t.setAttribute('stroke-linejoin','round')}
+  };
+  const rule=(x,y,to,dash=false)=>g.path('M'+x+' '+y+'H'+to,line,false,dash,1.2);
+  function arrow(x,to,y,k){
+    const back=k==='返回',open=back||k.startsWith('异步');
+    g.path('M'+x+' '+y+'H'+(to+(x<to?-2:2)),fg,open?'open':'solid',back,1.8);
+  }
+  label(24,33,'改造后时序图',16,650,'start');
+  ['同步调用','返回','异步消息'].forEach((k,i)=>{
+    const x=W-[360,230,128][i];arrow(x,x+36,28,k);label(x+44,33,k,14,500,'start',muted);
+  });
+  for(const v of names){
+    const x=X(v),w=Math.max(180,width(v,14)+28,width(labels[v]||'',16)+28);
+    g.rect(x-w/2,53,w,58,soft,line,8);
+    if(labels[v]&&labels[v]!==v){
+      label(x,77,labels[v],16,600,'middle',ink,'');
+      label(x,98,v,14,450,'middle',muted,'');
+    }else label(x,88,v,16,600,'middle',ink,'');
+  }
+  const lifelines=names.map(v=>g.shape('path',{stroke:'#B2BECC','stroke-width':1.3,'stroke-dasharray':'5 5',fill:'none'}));
+  let y=117;
+  function band(msg,depth=0,strong=false){
+    const left=24+depth*15,lines=wrap(msg,W-2*left-42);
+    const h=lines.length*22+14;
+    g.rect(left,y+3,W-left*2,h,strong?soft:color('wash'),'none',5);
+    lines.forEach((s,i)=>label(left+16,y+26+i*22,s,15,strong?600:500,'start',ink,''));
+    y+=h+6;
+  }
+  function measure(r){
+    const [a,b,k,act,api]=r,x=X(a),to=X(b),self=x===to;
+    const side=x>W/2?-1:1;
+    const limit=self?(n===1?W*.39:Math.min(2*pitch-55,(side>0?W-x:x)-106)):Math.abs(to-x)-16;
+    const title=k.startsWith('异步')?k+' · '+act:act;
+    const rows=wrap(title,limit,16).map(s=>[s,16,550,ink]);
+    if(api)for(const s of wrap((k.startsWith('异步')?'Topic · ':'')+api,limit,14))rows.push([s,14,450,muted]);
+    return {x,to,k,side,self,rows,h:Math.max(rows.length*22+32,self?64:54)};
+  }
+  function draw(m,bottom){
+    const {x,to,k,self,side,rows}=m;
+    const cx=self?x+side*49:(x+to)/2;
+    const ty=bottom-12-(rows.length-1)*22;
+    if(self){
+      g.path('M'+x+' '+(bottom-32)+'h'+(side*31)+'v32H'+(x+side*2),fg,'solid',false,1.8);
+    }else arrow(x,to,bottom,k);
+    rows.forEach(([s,size,w,fill],i)=>{
+      label(cx,ty+i*22,s,size,w,self?(side>0?'start':'end'):'middle',fill);
+    });
+  }
+  function alternatives(items,depth){
+    const x=17+depth*15,top=y+5;
+    y+=5;g.rect(x,y,W-2*x,39,soft,'none',6);
+    label(x+17,y+25,'以下分支只执行一个',15,600,'start',muted,'');y+=39;
+    const aligned=items.some(b=>b.步骤.length===1&&Array.isArray(b.步骤[0])&&b.步骤[0][2]==='返回'&&X(b.步骤[0][0])>X(b.步骤[0][1]));
+    items.forEach((b,i)=>{
+      rule(x,y,W-x,i>0);
+      const key=i<26?String.fromCharCode(65+i):String(i+1);
+      const single=b.步骤.length===1&&Array.isArray(b.步骤[0])&&b.步骤[0][2]==='返回';
+      const from=single?X(b.步骤[0][0]):0;
+      const compact=single&&from>X(b.步骤[0][1])&&width(b.条件,16)<W-from-x-60;
+      const actor=Array.isArray(b.步骤[0])?X(b.步骤[0][0]):0;
+      const indent=aligned&&actor>W*.2&&actor<W*.6&&width(b.条件,16)<W-actor-x-60;
+      const left=compact?from+31:indent?actor+31:x+56;
+      const lines=wrap(b.条件,W-left-x-20,16);
+      const m=compact?measure(b.步骤[0]):null,hh=compact?Math.max(66,m.h+8):lines.length*23+19;
+      const cy=y+(compact?hh/2:21);
+      g.rect(x+15,cy-13,27,26,soft,line,6);label(x+28.5,cy+5,key,14,650,'middle',muted,'');
+      lines.forEach((s,j)=>label(left,cy+5+j*23,s,16,600,'start'));
+      if(compact){draw(m,y+hh-17);y+=hh}
+      else{y+=hh;run(b.步骤,depth+1);y+=6}
+    });
+    g.rect(x,top,W-2*x,y-top,'none','#AFBAC9',8);y+=8;
+  }
+  function run(steps,depth=0){
+    for(const r of steps){
+      if(typeof r==='string')band(r,depth);
+      else if(Array.isArray(r)){const m=measure(r);y+=m.h;draw(m,y-13)}
+      else if(r.分支)alternatives(r.分支,depth);
+      else{
+        band(r.说明||'以下动作互不等待',depth,true);
+        const [a,b]=r.并行;
+        if(r.并行.length===2&&Array.isArray(a)&&Array.isArray(b)&&a[0]===b[0]&&(X(a[1])-X(a[0]))*(X(b[1])-X(b[0]))<0){
+          const left=measure(a),right=measure(b);y+=Math.max(left.h,right.h);
+          draw(left,y-13);draw(right,y-13);
+        }else run(r.并行,depth+1);
+      }
+    }
+  }
+  run(c.步骤);
+  lifelines.forEach((n,i)=>n.setAttribute('d','M'+X(names[i])+' 111V'+(y-6)));
+  g.end(y+14);
+}
+function render(data){
+  const {仓库:repos}=data;
+  document.title=data.标题+' · 技术方案';
+  const isBlank=data.标题==='〈技术方案标题〉';
+  if(isBlank){
+    const guide=document.getElementById('plan-guide');
+    if(guide)box.before(guide.content.cloneNode(true));
+  }else if(data.标记){
+    put('div','','eyebrow').append(e('span','badge',data.标记),data.系统||'');
+  }
+  put('h1',data.标题);
+  const src=put('div','','sources');
+  src.append(ref(data.关联需求?'需求文档':'〈关联需求〉',data.关联需求));
+  if(data.服务现状)src.append(ref('服务现状',data.服务现状));
+  head('01','需求概述');
+  put('p',data.目标);list(data.范围);
+  head('02','仓库与依赖');
+  head('2.1','涉及仓库清单');
+  if(repos.length)table('仓库名称|类型|变更内容',repos.map(r=>[ref(r.名称,r.地址),r.类型,r.改动]));
+  else note(data.无仓库原因);
+  if(data.仓库说明)put('p',data.仓库说明,'note').id='repo-note';
+  head('2.2','开发依赖与顺序');
+  if(repos.length)dependency(repos);else note(data.无仓库原因);
+  head('03','总体设计');
+  head('3.1','核心设计思路');list(data.设计思路,true);
+  const outline=detailOutline(repos);
+  head('3.2','最外层入口时序图');entryList(data,outline);
+  if(outline.length)outline.forEach(repo);
+  else {head('04','详细设计');note(data.详细设计省略原因)}
+  for(const link of box.querySelectorAll('.entries a,.change-item h4 a,.next-entry a')){
+    if(link.hash&&!document.getElementById(link.hash.slice(1)))throw Error('关联章节或入口不存在：'+link.textContent);
+  }
+  if(data.页脚)put('footer',data.页脚);
+}
+try{render(JSON.parse(document.getElementById('plan-data').textContent))}
+catch(err){
+  box.replaceChildren();put('h1','请检查模板填充区');note(err.message);
+  console.error(err);
+}
+})();
+</script>
+<dialog id="zoom"><div class="tools"><strong>图形详情</strong><button class="btn" id="minus">缩小</button><button class="btn" id="plus">放大</button><button class="btn" data-close>关闭</button></div><div id="canvas"></div></dialog>
+<script>
+const $=s=>document.querySelector(s),all=s=>Array.from(document.querySelectorAll(s));
+const nav=$('nav'),heads=all('article h2,article h3,article h4'),links=[];
+const el=(tag,txt='')=>{const e=document.createElement(tag);e.textContent=txt;return e};
+const rail=$('#railBtn');
+function menu(open){
+  document.body.classList.toggle('menu',open);
+  rail.setAttribute('aria-expanded',String(open));
+}
+rail.onclick=()=>menu(!document.body.classList.contains('menu'));
+document.addEventListener('click',e=>{
+  if(e.target.closest('a,#shade'))menu(false);
+  if(e.target.matches('[data-close]'))e.target.closest('dialog').close();
+});
+addEventListener('keydown',e=>{if(e.key==='Escape'&&document.body.classList.contains('menu')){menu(false);rail.focus()}});
+let group=nav;
+heads.forEach((h,i)=>{
+  const level=Number(h.tagName[1]);
+  const row=el('div'),a=el('a');
+  a.href='#'+h.id;
+  a.append(el('span',h.dataset.num),el('span',h.dataset.label));
+  row.className='level'+(level-1);row.append(a);
+  (level===4?group:nav).append(row);links.push(a);
+  if(level!==3||heads[i+1]?.tagName!=='H4')return;
+  const children=el('div'),toggle=el('button');
+  group=children;children.hidden=true;children.id='children-'+h.id;
+  const expand=v=>{children.hidden=!v;toggle.setAttribute('aria-expanded',String(v))};
+  toggle.setAttribute('aria-controls',children.id);toggle.setAttribute('aria-label','切换 '+h.dataset.label+' 子目录');
+  toggle.onclick=()=>{expand(children.hidden);sync()};expand(false);
+  a.addEventListener('click',()=>{expand(true);requestAnimationFrame(sync)});
+  row.append(toggle);nav.append(children);
+});
+let last=-1;
+function sync(){
+  if(!heads.length)return;
+  const limit=innerWidth<=920?100:55;
+  let i=Math.max(0,heads.findLastIndex(h=>h.getBoundingClientRect().top<=limit));
+  const target=document.getElementById(location.hash.slice(1));
+  if(scrollY+innerHeight>=document.documentElement.scrollHeight-2){
+    const ix=heads.indexOf(target);
+    i=ix>=0&&target.getBoundingClientRect().top>=0?ix:heads.length-1;
+  }
+  // 滚动正文时不展开子目录。折叠时仅标记所属的二级标题。
+  const parent=links[i].parentElement.parentElement;
+  if(parent!==nav&&parent.hidden)i=links.indexOf(parent.previousElementSibling.querySelector('a'));
+  if(i===last)return;
+  if(last>=0)links[last].removeAttribute('aria-current');
+  last=i;const link=links[i];
+  link.setAttribute('aria-current','location');
+  const item=link.getBoundingClientRect(),pane=nav.getBoundingClientRect();
+  if(item.top<pane.top||item.bottom>pane.bottom)nav.scrollTop+=item.top-pane.top-pane.height*.4;
+}
+addEventListener('scroll',sync,{passive:true});addEventListener('resize',sync);addEventListener('hashchange',sync);sync();
+const zoom=$('#zoom');let factor=1;
+function scale(d){factor=Math.max(.55,Math.min(10,factor+d));let s=$('#canvas .diagram svg');s.style.minWidth='0';s.style.width=Math.round(factor*100)+'%'}
+$('#minus').onclick=()=>scale(-.2);$('#plus').onclick=()=>scale(.2);
+all('[data-zoom]').forEach(b=>b.onclick=()=>{
+ const f=b.closest('figure').cloneNode(true);f.removeAttribute('id');f.querySelector('.figuretools').remove();
+ f.querySelector('h4')?.removeAttribute('id');
+ f.querySelectorAll('marker').forEach(n=>n.id='z'+n.id);
+ f.querySelectorAll('[marker-end]').forEach(n=>n.setAttribute('marker-end',n.getAttribute('marker-end').replace('#','#z')));
+ f.querySelectorAll('a').forEach(a=>a.onclick=()=>zoom.close());
+ $('#canvas').replaceChildren(f);zoom.showModal();factor=Math.max(1,960/zoom.clientWidth);scale(0)
+});
+all('[data-export]').forEach(b=>b.onclick=()=>{
+ const fig=b.closest('figure'),svg=fig.querySelector('.diagram svg').cloneNode(true),vb=svg.viewBox.baseVal,w=vb.width;
+ const name=fig.querySelector('figcaption h4,figcaption b').textContent;
+ const ns=svg.namespaceURI,ctx=document.createElement('canvas').getContext('2d');
+ const add=(tag,attrs,t='')=>{const s=document.createElementNS(ns,tag);for(const k in attrs)s.setAttribute(k,attrs[k]);s.textContent=t;return s};
+ const lines=[];
+ function appendLine(text,size=15,weight=450){
+   ctx.font=weight+' '+size+'px -apple-system,"PingFang SC",sans-serif';
+   let part='';
+   for(const ch of text){
+     if(ctx.measureText(part+ch).width>w-76){lines.push({part,size,weight});part=''}
+     part+=ch;
+   }
+   lines.push({part,size,weight});
+ }
+ appendLine(name,21,650);
+ const items=fig.querySelectorAll('.flow-summary li');
+ if(items.length)appendLine('本次流程变更',16,600);
+ for(const row of items)appendLine('•  '+row.textContent);
+ const more=Array.from(fig.querySelectorAll('.next-entry a'),a=>a.textContent).join('　');
+ const top=lines.length*26+32,height=vb.height+top+(more?42:0);
+ svg.removeAttribute('style');svg.setAttribute('viewBox',[0,-top,w,height].join(' '));
+ svg.setAttribute('width',w);svg.setAttribute('height',height);
+ svg.prepend(add('rect',{x:0,y:-top,width:w,height,fill:'#FFFFFF'}));
+ lines.forEach(({part,size,weight},i)=>svg.append(add('text',{x:26,y:38-top+i*26,'font-size':size,'font-weight':weight,fill:'#0F172A'},part)));
+ if(more)svg.append(add('text',{x:26,y:vb.height+19,'font-size':15,fill:'#475569'},'后续入口　'+more));
+ const a=el('a');a.href=URL.createObjectURL(new Blob([new XMLSerializer().serializeToString(svg)],{type:'image/svg+xml'}));a.download=name+'.svg';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),2000)
+});
+</script></body></html>
